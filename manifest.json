@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "shicdev.proxy-switch",
+  "name": "Proxy Switch",
+  "version": "2.1.0",
+  "author": "Shichao Xia",
+  "license": "MIT",
+  "description": "One-click toggle for mixed HTTP/SOCKS5 proxies across terminal and systemd GUI environments, with inline address input and exit IP lookup.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Proxy Switch",
+    "description": "Configure proxy address, toggle system/terminal proxy, and check exit IP.",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
