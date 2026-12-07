@@ -111,6 +111,9 @@ proxy-switch/
 ├── proxy.sh          # Self-contained Bash backend (CLI + optional ~/.bashrc source)
 ├── i18n/
 │   ├── en.json       # English strings (fallback)
+│   ├── fa.json       # Persian strings
+│   ├── ko.json       # Korean strings
+│   ├── ru.json       # Russian strings
 │   └── zh-CN.json    # Simplified Chinese strings
 └── tests/
     └── test.sh       # Manifest, i18n, and proxy.sh tests

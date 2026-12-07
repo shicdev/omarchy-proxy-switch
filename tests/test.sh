@@ -11,10 +11,12 @@ fi
 
 echo "==> 2. Checking i18n JSON catalogs..."
 jq -e 'type == "object" and (length > 0)' "$REPO_DIR/i18n/en.json" >/dev/null
-jq -e 'type == "object" and (length > 0)' "$REPO_DIR/i18n/zh-CN.json" >/dev/null
-diff -u \
-  <(jq -r 'keys[]' "$REPO_DIR/i18n/en.json" | sort) \
-  <(jq -r 'keys[]' "$REPO_DIR/i18n/zh-CN.json" | sort)
+for catalog in "$REPO_DIR"/i18n/*.json; do
+  jq -e 'type == "object" and (length > 0)' "$catalog" >/dev/null
+  diff -u \
+    <(jq -r 'keys[]' "$REPO_DIR/i18n/en.json" | sort) \
+    <(jq -r 'keys[]' "$catalog" | sort)
+done
 
 echo "==> 3. Running proxy.sh isolated functional & safety tests..."
 TMP="$(mktemp -d)"
