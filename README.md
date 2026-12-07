@@ -70,7 +70,7 @@ To also sync interactive Bash terminals automatically and get `proxy_on` / `prox
 
 ## Configuration
 
-Your proxy address entered in the bar panel is saved automatically to `~/.config/proxy-switch/env`. Click the **`env`** button in the top-right corner of the panel to open it directly in your system default editor (`omarchy-launch-editor`, e.g., to customize `PROXY_NO_PROXY`):
+Your proxy address entered in the bar panel is saved automatically to `~/.config/proxy-switch/env`. Click the **`env`** button in the panel to open it directly in your system default editor (`omarchy-launch-editor`, e.g., to customize `PROXY_NO_PROXY`):
 
 ```bash
 PROXY_HOST=127.0.0.1

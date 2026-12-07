@@ -30,6 +30,9 @@ Panel {
 
   property bool isProxyOn: false
   property bool isBusy: false
+  // Optimistic target while proxy.sh on/off is in flight (-1 = none, 0 = off, 1 = on)
+  property int proxyTarget: -1
+  readonly property bool proxyOn: proxyTarget === 1 ? true : (proxyTarget === 0 ? false : isProxyOn)
   property bool initialized: false
   property bool addressFieldFocused: false
   property string addressText: ""
@@ -176,6 +179,7 @@ Panel {
   function enableProxy() {
     if (root.isBusy || root.isProxyOn || !root.canEnableProxy) return
     root.actionErrorKey = ""
+    root.proxyTarget = 1
     root.isBusy = true
     actionProcess.command = ["bash", root.scriptPath, "on", root.parsedAddress.host, String(root.parsedAddress.port)]
     actionProcess.nextNormalized = root.parsedAddress.normalized
@@ -185,10 +189,22 @@ Panel {
   function disableProxy() {
     if (root.isBusy || !root.isProxyOn) return
     root.actionErrorKey = ""
+    root.proxyTarget = 0
     root.isBusy = true
     actionProcess.command = ["bash", root.scriptPath, "off"]
     actionProcess.nextNormalized = ""
     actionProcess.running = true
+  }
+
+  function toggleProxy() {
+    if (root.isBusy) return
+    if (root.proxyOn) {
+      root.disableProxy()
+    } else if (root.canEnableProxy) {
+      root.enableProxy()
+    } else {
+      root.focusAddressField()
+    }
   }
 
   function fetchIp() {
@@ -267,6 +283,9 @@ Panel {
       var parsed = root.parseProxyAddress((lines[1] || "").trim())
       var addr = parsed.valid ? parsed.normalized : ""
       root.isProxyOn = isOn
+      if (!root.isBusy) {
+        root.proxyTarget = -1
+      }
       root.savedAddress = addr
       if (!root.initialized || !root.addressFieldFocused || isOn) {
         root.addressText = addr
@@ -307,6 +326,7 @@ Panel {
       root.isBusy = false
       root.logStderr("toggle", actionStderr.text)
       if (exitCode === 0) {
+        root.isProxyOn = (root.proxyTarget === 1) ? true : (root.proxyTarget === 0 ? false : root.isProxyOn)
         root.actionErrorKey = ""
         if (nextNormalized !== "") {
           root.addressText = nextNormalized
@@ -317,6 +337,7 @@ Panel {
       } else {
         root.actionErrorKey = "panel.actionFailed"
       }
+      root.proxyTarget = -1
       root.refreshState()
     }
   }
@@ -370,7 +391,7 @@ Panel {
     bar: root.bar
     text: "󱘖"
     useActiveColor: true
-    active: root.isProxyOn
+    active: root.proxyOn
     activeColor: Commons.Color.accent
     tooltipText: root.formatTooltip()
 
@@ -419,28 +440,25 @@ Panel {
         PanelHero {
           foreground: root.foreground
           title: strings.t("panel.title")
-          meta: root.isProxyOn ? strings.t("panel.statusOn") : strings.t("panel.statusOff")
+          meta: root.proxyOn ? strings.t("panel.statusOn") : strings.t("panel.statusOff")
+          iconOpacity: root.proxyOn ? 1.0 : 0.55
           iconComponent: Component {
             Text {
               textFormat: Text.PlainText
               text: "󱘖"
               font.family: Style.font.family
-              font.pixelSize: Style.font.title * 1.5
-              color: root.isProxyOn ? Commons.Color.accent : root.foreground
+              font.pixelSize: Style.font.display
+              color: root.proxyOn ? Commons.Color.accent : root.foreground
             }
           }
           trailingControl: Component {
-            Button {
-              iconText: "󰏫"
-              text: strings.t("panel.editEnv")
-              tooltipText: strings.t("panel.editEnvTooltip")
-              bordered: true
-              fontSize: Style.font.caption
-              iconSize: Style.font.body
-              horizontalPadding: Style.space(8)
-              verticalPadding: Style.space(4)
+            ToggleSwitch {
+              checked: root.proxyOn
+              busy: root.isBusy
+              opacity: (root.proxyOn || root.canEnableProxy) ? 1.0 : 0.45
               foreground: root.foreground
-              onClicked: root.openEnvEditor()
+              accent: Commons.Color.accent
+              onToggled: root.toggleProxy()
             }
           }
         }
@@ -572,19 +590,12 @@ Panel {
           }
 
           Button {
-            Layout.fillWidth: true
-            text: root.isProxyOn ? strings.t("panel.disable") : strings.t("panel.enable")
-            iconText: root.isProxyOn ? "󰐥" : "󰐊"
+            text: strings.t("panel.editEnv")
+            iconText: "󰏫"
+            tooltipText: strings.t("panel.editEnvTooltip")
             bordered: true
-            enabled: !root.isBusy && (root.isProxyOn || root.canEnableProxy)
-            accent: root.isProxyOn ? Commons.Color.urgent : Commons.Color.accent
-            onClicked: {
-              if (root.isProxyOn) {
-                root.disableProxy()
-              } else {
-                root.enableProxy()
-              }
-            }
+            foreground: root.foreground
+            onClicked: root.openEnvEditor()
           }
         }
       }
