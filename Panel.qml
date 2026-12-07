@@ -11,8 +11,12 @@ Panel {
   moduleName: "shicdev.proxy-switch"
   ipcTarget: "shicdev.proxy-switch"
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  property string fixedEdge: "center"
+  readonly property bool vertical: bar ? bar.vertical : false
+  readonly property int barSize: bar ? bar.barSize : (vertical ? Style.bar.sizeVertical : Style.bar.sizeHorizontal)
+
+  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+  implicitHeight: root.vertical ? button.implicitHeight : root.barSize
 
   readonly property string homeDir: Quickshell.env("HOME")
   readonly property string configDir: Quickshell.env("XDG_CONFIG_HOME") || (homeDir + "/.config")
@@ -67,8 +71,8 @@ Panel {
   }
 
   function sanitizePlainText(value, maxLen) {
-    var limit = maxLen || 80
-    var cleaned = String(value || "")
+    const limit = maxLen || 80
+    const cleaned = String(value || "")
       .replace(/[\u0000-\u001F\u007F]+/g, " ")
       .replace(/[<>&]/g, "")
       .replace(/\s+/g, " ")
@@ -77,20 +81,20 @@ Panel {
   }
 
   function formatTooltip() {
-    var raw = root.isProxyOn
+    const raw = root.isProxyOn
       ? strings.t("tooltip.on").replace("%1", sanitizePlainText(root.addressText, 64))
       : (root.canEnableProxy ? strings.t("tooltip.off") : strings.t("tooltip.offEmpty"))
-    var lines = raw.split("\n")
-    var out = []
-    for (var i = 0; i < lines.length; i++) {
-      var clean = sanitizePlainText(lines[i], 120)
+    const lines = raw.split("\n")
+    const out = []
+    for (let i = 0; i < lines.length; i++) {
+      const clean = sanitizePlainText(lines[i], 120)
       if (clean.length > 0) out.push(clean)
     }
     return out.join("\n")
   }
 
   function parseProxyAddress(raw) {
-    var text = String(raw || "").trim()
+    let text = String(raw || "").trim()
     if (text.length === 0) {
       return { valid: false, empty: true, host: "", port: 0, normalized: "" }
     }
@@ -100,10 +104,10 @@ Panel {
       return { valid: false, empty: false, host: "", port: 0, normalized: "" }
     }
 
-    var host = ""
-    var portStr = ""
+    let host = ""
+    let portStr = ""
     if (text.charAt(0) === "[") {
-      var closeIdx = text.indexOf("]")
+      const closeIdx = text.indexOf("]")
       if (closeIdx <= 1 || closeIdx + 2 > text.length || text.charAt(closeIdx + 1) !== ":") {
         return { valid: false, empty: false, host: "", port: 0, normalized: "" }
       }
@@ -113,7 +117,7 @@ Panel {
         return { valid: false, empty: false, host: "", port: 0, normalized: "" }
       }
     } else {
-      var colonIdx = text.lastIndexOf(":")
+      const colonIdx = text.lastIndexOf(":")
       if (colonIdx <= 0 || text.indexOf(":") !== colonIdx) {
         return { valid: false, empty: false, host: "", port: 0, normalized: "" }
       }
@@ -134,7 +138,7 @@ Panel {
     if (!/^[1-9][0-9]{0,4}$/.test(portStr)) {
       return { valid: false, empty: false, host: "", port: 0, normalized: "" }
     }
-    var port = parseInt(portStr, 10)
+    const port = parseInt(portStr, 10)
     if (isNaN(port) || port < 1 || port > 65535) {
       return { valid: false, empty: false, host: "", port: 0, normalized: "" }
     }

@@ -105,6 +105,7 @@ Run the backend directly in a terminal to inspect status or reproduce an error:
 
 ```text
 proxy-switch/
+├── LICENSE           # MIT license
 ├── manifest.json     # Omarchy plugin manifest (repo root for `omarchy plugin add`)
 ├── Panel.qml         # Bar widget & KeyboardPanel UI
 ├── proxy.sh          # Self-contained Bash backend (CLI + optional ~/.bashrc source)
