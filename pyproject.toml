@@ -1,6 +1,6 @@
 [project]
 name = "omarchy-proxy-switch"
-version = "1.1.0"
+version = "1.1.1"
 description = "Omarchy shell bar plugin for toggling mixed HTTP/SOCKS5 proxies."
 requires-python = ">=3.11"
 dependencies = []
