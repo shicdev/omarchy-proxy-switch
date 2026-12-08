@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import ipaddress
 import json
 import os
@@ -13,7 +14,8 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -319,6 +321,7 @@ class Paths:
     config_file: Path
     state_file: Path
     env_file: Path
+    lock_file: Path
 
     @staticmethod
     def _xdg_dir(env_var: str, fallback: Path) -> Path:
@@ -338,6 +341,7 @@ class Paths:
             config_file=config_home / "proxy-switch" / "env",
             state_file=state_home / "proxy-switch" / "state.json",
             env_file=config_home / "environment.d" / "90-shicdev-proxy-switch.conf",
+            lock_file=state_home / "proxy-switch" / "lock",
         )
 
 
@@ -741,6 +745,33 @@ class ProxySwitch:
             return False
         return bool(state and state.active)
 
+    @contextmanager
+    def _mutation_lock(self) -> Generator[None]:
+        assert_not_symlink_or_nonregular(self.paths.lock_file)
+        self.paths.lock_file.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(self.paths.lock_file, flags, 0o600)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.EISDIR):
+                raise UnmanagedPathError(
+                    f"Refusing to use non-regular or symlink lock file: {self.paths.lock_file}"
+                ) from exc
+            raise
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise UnmanagedPathError(
+                    f"Refusing to use non-regular lock file: {self.paths.lock_file}"
+                )
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
     # -- Layer planning & application --
 
     def _check_env_writable(self, old_state: RecoveryState | None) -> bool:
@@ -1025,6 +1056,14 @@ class ProxySwitch:
 
     def activate(self, endpoint: ProxyEndpoint | None = None) -> int:
         try:
+            with self._mutation_lock():
+                return self._activate_unlocked(endpoint)
+        except OSError as exc:
+            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
+            return 1
+
+    def _activate_unlocked(self, endpoint: ProxyEndpoint | None = None) -> int:
+        try:
             cfg = self.load_config(strict=True)
         except OSError as exc:
             log_err(f"Refusing to use config file {self.paths.config_file}: {exc}")
@@ -1162,6 +1201,14 @@ class ProxySwitch:
 
     def deactivate(self) -> int:
         try:
+            with self._mutation_lock():
+                return self._deactivate_unlocked()
+        except OSError as exc:
+            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
+            return 1
+
+    def _deactivate_unlocked(self) -> int:
+        try:
             state = self.load_state()
         except UnmanagedPathError as exc:
             log_warn(f"Leaving unmanaged state file untouched ({exc}).")
@@ -1241,9 +1288,26 @@ class ProxySwitch:
         return 0
 
     def toggle(self, endpoint: ProxyEndpoint | None = None) -> int:
-        return self.deactivate() if self.is_active() else self.activate(endpoint)
+        try:
+            with self._mutation_lock():
+                return (
+                    self._deactivate_unlocked()
+                    if self.is_active()
+                    else self._activate_unlocked(endpoint)
+                )
+        except OSError as exc:
+            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
+            return 1
 
     def set_address(self, endpoint: ProxyEndpoint) -> int:
+        try:
+            with self._mutation_lock():
+                return self._set_address_unlocked(endpoint)
+        except OSError as exc:
+            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
+            return 1
+
+    def _set_address_unlocked(self, endpoint: ProxyEndpoint) -> int:
         try:
             cfg = self.load_config(strict=True).with_endpoint(endpoint)
             self.save_config(cfg)
@@ -1254,8 +1318,9 @@ class ProxySwitch:
 
     def clear_address(self) -> int:
         try:
-            cfg = self.load_config(strict=True).with_endpoint(None)
-            self.save_config(cfg)
+            with self._mutation_lock():
+                cfg = self.load_config(strict=True).with_endpoint(None)
+                self.save_config(cfg)
         except OSError as exc:
             log_err(f"Failed to write config file {self.paths.config_file}: {exc}")
             return 1
@@ -1263,20 +1328,25 @@ class ProxySwitch:
 
     def edit_config(self, endpoint: ProxyEndpoint | None = None) -> int:
         try:
-            assert_not_symlink_or_nonregular(self.paths.config_file)
-        except OSError as exc:
-            log_err(f"Refusing to open config file {self.paths.config_file}: {exc}")
-            return 1
+            with self._mutation_lock():
+                try:
+                    assert_not_symlink_or_nonregular(self.paths.config_file)
+                except OSError as exc:
+                    log_err(f"Refusing to open config file {self.paths.config_file}: {exc}")
+                    return 1
 
-        if endpoint is not None:
-            if self.set_address(endpoint) != 0:
-                return 1
-        elif not self.paths.config_file.exists():
-            try:
-                self.save_config(self.load_config())
-            except OSError as exc:
-                log_err(f"Failed to write config file {self.paths.config_file}: {exc}")
-                return 1
+                if endpoint is not None:
+                    if self._set_address_unlocked(endpoint) != 0:
+                        return 1
+                elif not self.paths.config_file.exists():
+                    try:
+                        self.save_config(self.load_config())
+                    except OSError as exc:
+                        log_err(f"Failed to write config file {self.paths.config_file}: {exc}")
+                        return 1
+        except OSError as exc:
+            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
+            return 1
 
         if shutil.which("omarchy-launch-editor") is not None:
             proc = run_cmd(["omarchy-launch-editor", str(self.paths.config_file)])

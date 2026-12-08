@@ -150,6 +150,9 @@ case "${{1:-}}" in
       echo "MOCK_ASSERT_FAIL: state.json missing before gsettings set $2 $3" >&2
       exit 99
     fi
+    if [[ -n ${{MOCK_GSETTINGS_DELAY:-}} && "$2 $3" == "org.gnome.system.proxy mode" ]]; then
+      sleep "$MOCK_GSETTINGS_DELAY"
+    fi
     if [[ -n ${{MOCK_GSETTINGS_FAIL_KEY:-}} && "$2 $3" == "$MOCK_GSETTINGS_FAIL_KEY" ]]; then
       echo "write denied for $2 $3" >&2
       exit 1
@@ -785,6 +788,63 @@ exit 1
 
         self.assertNotEqual(res.returncode, 0)
         self.assertEqual(self.config_file.read_text(encoding="utf-8"), orig_cfg)
+
+    def test_overlapping_mutations_are_serialized_by_process_lock(self) -> None:
+        self.seed_gsettings(mode="'auto'", http_host="'orig.proxy'", http_port="8080")
+        self.seed_systemd({"http_proxy": "http://orig.proxy:8080"})
+
+        env = {
+            "PATH": f"{self.bin_dir}:{os.environ.get('PATH', '')}",
+            "HOME": str(self.tmp),
+            "XDG_CONFIG_HOME": str(self.config_home),
+            "XDG_STATE_HOME": str(self.state_home),
+            "MOCK_GSETTINGS_DELAY": "0.15",
+        }
+        p1 = subprocess.Popen(
+            [sys.executable, str(PROXY_PY), "on", TEST_PROXY_HOST, "7890"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        p2 = subprocess.Popen(
+            [sys.executable, str(PROXY_PY), "on", TEST_PROXY_HOST, "7891"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        out1, err1 = p1.communicate(timeout=10)
+        out2, err2 = p2.communicate(timeout=10)
+        self.assertEqual(p1.returncode, 0, err1 or out1)
+        self.assertEqual(p2.returncode, 0, err2 or out2)
+        self.assertTrue(self.state_file.exists())
+
+        # Overlapping toggle while active must cleanly deactivate and restore baselines
+        p_off = subprocess.Popen(
+            [sys.executable, str(PROXY_PY), "toggle"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        out_off, err_off = p_off.communicate(timeout=10)
+        self.assertEqual(p_off.returncode, 0, err_off or out_off)
+        self.assertFalse(self.state_file.exists())
+        self.assertFalse(self.managed_env.exists())
+        self.assertEqual(self.gs_value("org.gnome.system.proxy", "mode"), "'auto'")
+        self.assertEqual(self.gs_value("org.gnome.system.proxy.http", "host"), "'orig.proxy'")
+        self.assertEqual(self.gs_value("org.gnome.system.proxy.http", "port"), "8080")
+        self.assertEqual(self.sd_value("http_proxy"), "http://orig.proxy:8080")
+
+        # Symlink at lock_file is refused cleanly
+        lock_file = self.state_file.parent / "lock"
+        lock_file.unlink(missing_ok=True)
+        lock_file.symlink_to(self.tmp / "ext-lock")
+        res_lock = self.run_proxy("on", TEST_PROXY_HOST, "7890")
+        self.assertNotEqual(res_lock.returncode, 0)
+        self.assertIn("ERROR:", res_lock.stderr)
+        lock_file.unlink()
 
 
 if str(REPO_DIR) not in sys.path:
