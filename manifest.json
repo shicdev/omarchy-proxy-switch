@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "shicdev.proxy-switch",
   "name": "Proxy Switch",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "author": "Shichao Xia",
   "license": "MIT",
   "description": "One-click toggle for mixed HTTP/SOCKS5 proxies across terminal and systemd GUI environments, with inline address input and exit IP lookup.",
