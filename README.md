@@ -1,6 +1,6 @@
 # Proxy Switch (`shicdev.proxy-switch`)
 
-An Omarchy shell bar plugin for toggling mixed HTTP/SOCKS5 proxy settings across both terminal sessions and systemd/D-Bus GUI apps—pure QML + Bash with zero external binary dependencies.
+An Omarchy shell bar plugin for toggling mixed HTTP/SOCKS5 proxy settings across both terminal sessions and systemd/D-Bus GUI apps—pure QML + Python 3 stdlib (plus a thin Bash shell wrapper), with zero third-party dependencies.
 
 ## Supported Proxy Types
 
@@ -23,10 +23,10 @@ When enabled, it exports:
 
 Toggling the proxy synchronizes four layers in one click:
 
-1. **GSettings (`org.gnome.system.proxy`)**: Snapshots existing desktop proxy settings before applying `manual` mode (`http` / `https` / `socks` host & port and `ignore-hosts`), and restores only the plugin-changed keys on disable while preserving edits made after activation.
-2. **Session environment (`systemctl --user` & D-Bus)**: Imports or unsets proxy variables so apps launched via Omarchy (`uwsm-app`) and user services pick up the change.
+1. **GSettings (`org.gnome.system.proxy`)**: Persists a recovery snapshot before applying `manual` mode (`http` / `https` / `socks` host & port and `ignore-hosts`), and restores only the plugin-changed keys on disable while preserving edits made after activation.
+2. **Session environment (`systemctl --user` & D-Bus)**: Persists a recovery snapshot of existing systemd user proxy variables before updating them, and on disable restores only variables that still match what the plugin applied.
 3. **Persistent desktop config (`~/.config/environment.d/90-shicdev-proxy-switch.conf`)**: Uses a plugin-owned `environment.d` file with ownership and collision checks so existing user or third-party proxy files are never overwritten or deleted.
-4. **Terminal shells (`~/.local/state/proxy_on` + optional `~/.bashrc`)**: Keeps interactive terminals in sync with the active state.
+4. **Terminal shells (`~/.local/state/proxy-switch/state.json` + optional `~/.bashrc`)**: Keeps interactive terminals in sync while restoring prior shell proxy variables and preserving post-activation shell edits.
 
 ## What Takes Effect When
 
@@ -79,8 +79,7 @@ PROXY_NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,.
 ```
 
 Runtime files managed automatically when toggling:
-- `~/.local/state/proxy_on` — active state marker
-- `~/.local/state/proxy-switch/gsettings.state` — GSettings snapshot used to restore previous desktop proxy settings
+- `~/.local/state/proxy-switch/state.json` — unified recovery snapshot (`active`, `environment.d` content, GSettings, and systemd user environment) persisted before mutating live settings
 - `~/.config/environment.d/90-shicdev-proxy-switch.conf` — plugin-owned persistent systemd/GUI environment file
 
 ---
@@ -96,8 +95,8 @@ qs log -p "${OMARCHY_PATH:-/usr/share/omarchy}/shell" -f | grep shicdev.proxy-sw
 Run the backend directly in a terminal to inspect status or reproduce an error:
 
 ```bash
-~/.config/omarchy/plugins/shicdev.proxy-switch/proxy.sh status
-~/.config/omarchy/plugins/shicdev.proxy-switch/proxy.sh ip
+python3 ~/.config/omarchy/plugins/shicdev.proxy-switch/proxy.py status
+python3 ~/.config/omarchy/plugins/shicdev.proxy-switch/proxy.py ip
 ```
 
 ---
@@ -109,7 +108,9 @@ proxy-switch/
 ├── LICENSE           # MIT license
 ├── manifest.json     # Omarchy plugin manifest (repo root for `omarchy plugin add`)
 ├── Panel.qml         # Bar widget & KeyboardPanel UI
-├── proxy.sh          # Self-contained Bash backend (CLI + optional ~/.bashrc source)
+├── proxy.py          # Self-contained Python 3 stdlib backend
+├── proxy.sh          # Thin Bash CLI & optional ~/.bashrc shell wrapper
+├── pyproject.toml    # Dev-only ruff & ty lint/typecheck configuration (zero runtime deps)
 ├── i18n/
 │   ├── en.json       # English strings (fallback)
 │   ├── fa.json       # Persian strings
@@ -117,13 +118,16 @@ proxy-switch/
 │   ├── ru.json       # Russian strings
 │   └── zh-CN.json    # Simplified Chinese strings
 └── tests/
-    └── test.sh       # Manifest, i18n, and proxy.sh tests
+    ├── test_proxy.py # Python unittest suite for proxy.py
+    └── test.sh       # Manifest, i18n, Python unittest, and shell wrapper tests
 ```
 
 ## Development & Verification
 
 ```bash
 ./tests/test.sh
+uvx ruff check .
+uvx ty check .
 omarchy plugin validate .
 omarchy agent look plugin .
 ```

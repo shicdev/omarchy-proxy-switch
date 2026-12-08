@@ -26,7 +26,7 @@ Panel {
     if (u.indexOf("file://") === 0) u = decodeURIComponent(u.slice(7))
     return u.replace(/\/+$/, "")
   }
-  readonly property string scriptPath: pluginDir + "/proxy.sh"
+  readonly property string scriptPath: pluginDir + "/proxy.py"
 
   property bool isProxyOn: false
   property bool isBusy: false
@@ -136,6 +136,23 @@ Panel {
       ) {
         return { valid: false, empty: false, host: "", port: 0, normalized: "" }
       }
+      const labels = host.split(".")
+      if (/^[0-9.]+$/.test(host)) {
+        if (labels.length !== 4) {
+          return { valid: false, empty: false, host: "", port: 0, normalized: "" }
+        }
+        for (let i = 0; i < 4; i++) {
+          if (!/^(?:0|[1-9][0-9]{0,2})$/.test(labels[i]) || parseInt(labels[i], 10) > 255) {
+            return { valid: false, empty: false, host: "", port: 0, normalized: "" }
+          }
+        }
+      } else {
+        for (let i = 0; i < labels.length; i++) {
+          if (labels[i].length > 63 || !/^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$/.test(labels[i])) {
+            return { valid: false, empty: false, host: "", port: 0, normalized: "" }
+          }
+        }
+      }
     }
 
     if (!/^[1-9][0-9]{0,4}$/.test(portStr)) {
@@ -163,14 +180,14 @@ Panel {
     if (root.isProxyOn || saveProcess.running) return
     if (root.parsedAddress.empty) {
       if (root.savedAddress !== "") {
-        saveProcess.command = ["bash", root.scriptPath, "clear-address"]
+        saveProcess.command = ["python3", root.scriptPath, "clear-address"]
         saveProcess.pendingSaved = ""
         saveProcess.running = true
       }
       return
     }
     if (root.parsedAddress.valid && root.parsedAddress.normalized !== root.savedAddress) {
-      saveProcess.command = ["bash", root.scriptPath, "set-address", root.parsedAddress.host, String(root.parsedAddress.port)]
+      saveProcess.command = ["python3", root.scriptPath, "set-address", root.parsedAddress.host, String(root.parsedAddress.port)]
       saveProcess.pendingSaved = root.parsedAddress.normalized
       saveProcess.running = true
     }
@@ -181,7 +198,7 @@ Panel {
     root.actionErrorKey = ""
     root.proxyTarget = 1
     root.isBusy = true
-    actionProcess.command = ["bash", root.scriptPath, "on", root.parsedAddress.host, String(root.parsedAddress.port)]
+    actionProcess.command = ["python3", root.scriptPath, "on", root.parsedAddress.host, String(root.parsedAddress.port)]
     actionProcess.nextNormalized = root.parsedAddress.normalized
     actionProcess.running = true
   }
@@ -191,7 +208,7 @@ Panel {
     root.actionErrorKey = ""
     root.proxyTarget = 0
     root.isBusy = true
-    actionProcess.command = ["bash", root.scriptPath, "off"]
+    actionProcess.command = ["python3", root.scriptPath, "off"]
     actionProcess.nextNormalized = ""
     actionProcess.running = true
   }
@@ -217,10 +234,10 @@ Panel {
   function openEnvEditor() {
     if (editProcess.running) return
     if (!root.isProxyOn && root.parsedAddress.valid && root.parsedAddress.normalized !== root.savedAddress) {
-      editProcess.command = ["bash", root.scriptPath, "edit-config", root.parsedAddress.host, String(root.parsedAddress.port)]
+      editProcess.command = ["python3", root.scriptPath, "edit-config", root.parsedAddress.host, String(root.parsedAddress.port)]
       root.savedAddress = root.parsedAddress.normalized
     } else {
-      editProcess.command = ["bash", root.scriptPath, "edit-config"]
+      editProcess.command = ["python3", root.scriptPath, "edit-config"]
     }
     editProcess.running = true
     root.close()
@@ -253,6 +270,13 @@ Panel {
   }
 
   FileView {
+    path: root.stateDir + "/proxy-switch"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: root.refreshState()
+  }
+
+  FileView {
     path: root.configDir + "/proxy-switch"
     watchChanges: true
     printErrors: false
@@ -263,7 +287,7 @@ Panel {
   Process {
     id: stateProcess
     running: true
-    command: ["bash", root.scriptPath, "state"]
+    command: ["python3", root.scriptPath, "state"]
     stdout: StdioCollector {
       id: stateStdout
       waitForEnd: true
@@ -362,7 +386,7 @@ Panel {
   Process {
     id: ipProcess
     running: false
-    command: ["bash", root.scriptPath, "ip"]
+    command: ["python3", root.scriptPath, "ip"]
     stdout: StdioCollector {
       id: ipStdout
       waitForEnd: true
