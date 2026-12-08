@@ -383,10 +383,11 @@ Panel {
   }
 
   // 5. Explicit exit IP lookup (only triggered by user action).
+  // Pass --session so stale proxy env inherited by Quickshell at login is ignored.
   Process {
     id: ipProcess
     running: false
-    command: ["python3", root.scriptPath, "ip"]
+    command: ["python3", root.scriptPath, "ip", "--session"]
     stdout: StdioCollector {
       id: ipStdout
       waitForEnd: true

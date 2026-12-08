@@ -1374,11 +1374,23 @@ class ProxySwitch:
         except ValidationError:
             return None
 
-    def _fetch_ipinfo(self, timeout: int) -> dict[str, object] | None:
+    def _fetch_ipinfo(
+        self,
+        timeout: int,
+        *,
+        use_session_env: bool = False,
+    ) -> dict[str, object] | None:
         env = dict(os.environ)
         active = self._active_target()
         if active is not None:
             env.update(active.env_map())
+        elif use_session_env:
+            for var in PROXY_VARS:
+                env.pop(var, None)
+            if shutil.which("systemctl") is not None:
+                live_sd = read_systemd_env()
+                if live_sd is not None:
+                    env.update(live_sd)
         args = [
             "curl",
             "-fsS",
@@ -1423,8 +1435,8 @@ class ProxySwitch:
             print(f"{var}={values[var]}")
         return 0
 
-    def print_ip(self) -> int:
-        data = self._fetch_ipinfo(timeout=5)
+    def print_ip(self, *, use_session_env: bool = False) -> int:
+        data = self._fetch_ipinfo(timeout=5, use_session_env=use_session_env)
         if data is None:
             return 1
         ip = sanitize_terminal_text(data.get("ip"), max_len=64)
@@ -1510,7 +1522,6 @@ def main(argv: list[str] | None = None) -> int:
         "state": switch.print_state,
         "address": switch.print_address,
         "clear-address": switch.clear_address,
-        "ip": switch.print_ip,
         "shell-env": switch.print_shell_env,
     }
     if cmd in no_arg_cmds:
@@ -1520,6 +1531,12 @@ def main(argv: list[str] | None = None) -> int:
         return no_arg_cmds[cmd]()
 
     try:
+        if cmd == "ip":
+            if not rest:
+                return switch.print_ip()
+            if rest == ["--session"]:
+                return switch.print_ip(use_session_env=True)
+            raise ValidationError("Usage: ip [--session]")
         if cmd == "on":
             return switch.activate(_parse_optional_endpoint("on", rest))
         if cmd == "toggle":

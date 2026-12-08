@@ -628,6 +628,35 @@ exit 1
         self.assertEqual(ip_res.returncode, 0, ip_res.stderr)
         self.assertEqual(ip_res.stdout.strip(), "203.0.113.5 (JP Tokyo)")
 
+        # ip --session ignores stale parent process proxy env when inactive
+        mock_curl.write_text(
+            "#!/bin/bash\n"
+            'printf \'{"ip":"%s","country":"DE","city":"Berlin"}\' "${http_proxy:-direct}"\n',
+            encoding="utf-8",
+        )
+        mock_curl.chmod(0o755)
+        ip_session_direct = self.run_proxy(
+            "ip",
+            "--session",
+            extra_env={"http_proxy": "http://stale-quickshell:7890"},
+        )
+        self.assertEqual(ip_session_direct.returncode, 0, ip_session_direct.stderr)
+        self.assertEqual(ip_session_direct.stdout.strip(), "direct (DE Berlin)")
+
+        # ip --session respects live systemd user env when present while inactive
+        self.seed_systemd({"http_proxy": "http://live-systemd:3128"})
+        ip_session_sd = self.run_proxy(
+            "ip",
+            "--session",
+            extra_env={"http_proxy": "http://stale-quickshell:7890"},
+        )
+        self.assertEqual(ip_session_sd.returncode, 0, ip_session_sd.stderr)
+        self.assertEqual(ip_session_sd.stdout.strip(), "http://live-systemd:3128 (DE Berlin)")
+        self.seed_systemd()
+
+        # Invalid extra args to ip are still rejected
+        self.assertNotEqual(self.run_proxy("ip", "--bogus").returncode, 0)
+
         # state.json schema check when active
         self.assertEqual(self.run_proxy("on", TEST_PROXY_HOST, TEST_PROXY_PORT).returncode, 0)
         state_data = json.loads(self.state_file.read_text(encoding="utf-8"))
