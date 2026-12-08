@@ -705,5 +705,75 @@ exit 1
         self.assertEqual(self.sd_value("http_proxy"), "http://orig.proxy:8080")
 
 
+if str(REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_DIR))
+
+import proxy  # noqa: E402
+
+
+class ValueObjectAndStateTests(unittest.TestCase):
+    def test_value_objects_enforce_invariants_at_construction(self) -> None:
+        ep = proxy.ProxyEndpoint.parse("[::1]", "7890")
+        self.assertEqual(ep.address, "[::1]:7890")
+        self.assertEqual(ep.http_url, "http://[::1]:7890")
+        self.assertEqual(ep.socks_url, "socks5://[::1]:7890")
+        self.assertEqual(ep.host.gsettings_literal, "'::1'")
+
+        np = proxy.NoProxyList.parse("localhost, 127.0.0.1 , 10.0.0.0/8, .local")
+        self.assertEqual(np.env_value, "localhost,127.0.0.1,10.0.0.0/8,.local")
+        self.assertEqual(
+            np.gsettings_literal,
+            "['localhost', '127.0.0.1', '10.0.0.0/8', '*.local']",
+        )
+        self.assertEqual(proxy.NoProxyList.parse(" , ").gsettings_literal, "@as []")
+
+        with self.assertRaises(proxy.ValidationError):
+            proxy.ProxyHost("127.0.0.1\n")
+        with self.assertRaises(proxy.ValidationError):
+            proxy.ProxyHost("[::::]")
+        with self.assertRaises(proxy.ValidationError):
+            proxy.ProxyPort.parse("7890\n")
+        with self.assertRaises(proxy.ValidationError):
+            proxy.ProxyPort(0)
+        with self.assertRaises(proxy.ValidationError):
+            proxy.NoProxyList.parse("localhost,foo bar")
+        with self.assertRaises(proxy.ValidationError):
+            proxy.NoProxyList.parse("localhost,999.0.0.0/99")
+
+    def test_recovery_state_roundtrip_and_wal_matching(self) -> None:
+        env_v1 = f"{proxy.ENV_MARKER}\nhttp_proxy=http://127.0.0.1:7890\n"
+        env_v2 = f"{proxy.ENV_MARKER}\nhttp_proxy=http://127.0.0.1:7891\n"
+        env_rec = proxy.EnvFileRecord(env_v1).plan_update(env_v2)
+        self.assertTrue(env_rec.matches(env_v1))
+        self.assertTrue(env_rec.matches(env_v2))
+        self.assertFalse(env_rec.matches("# Other\nhttp_proxy=http://127.0.0.1:7890\n"))
+
+        state = proxy.RecoveryState(
+            active=True,
+            env_file=env_rec,
+            gsettings={
+                "org.gnome.system.proxy.http port": proxy.GSettingsRecord(
+                    prev="8080", applied="7890", pending="7891"
+                )
+            },
+            systemd={
+                "http_proxy": proxy.SystemdRecord(
+                    prev_set=True,
+                    prev="http://orig:8080",
+                    applied="http://127.0.0.1:7890",
+                    pending="http://127.0.0.1:7891",
+                )
+            },
+        )
+        restored = proxy.RecoveryState.from_json(state.to_json(), Path("state.json"))
+        self.assertEqual(restored, state)
+        self.assertTrue(restored.gsettings["org.gnome.system.proxy.http port"].matches("7890"))
+        self.assertTrue(restored.gsettings["org.gnome.system.proxy.http port"].matches("7891"))
+        self.assertFalse(restored.gsettings["org.gnome.system.proxy.http port"].matches("9999"))
+        self.assertTrue(restored.systemd["http_proxy"].matches("http://127.0.0.1:7890"))
+        self.assertTrue(restored.systemd["http_proxy"].matches("http://127.0.0.1:7891"))
+        self.assertFalse(restored.systemd["http_proxy"].matches("http://custom:9999"))
+
+
 if __name__ == "__main__":
     unittest.main()
