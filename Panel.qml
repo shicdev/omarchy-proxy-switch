@@ -40,6 +40,8 @@ Panel {
   property string actionErrorKey: ""
   property string ipState: "idle"
   property string ipValue: ""
+  property int ipRequestSeq: 0
+  property bool ipPendingRefresh: false
 
   readonly property var parsedAddress: parseProxyAddress(root.addressText)
   readonly property bool canEnableProxy: root.parsedAddress.valid
@@ -224,11 +226,22 @@ Panel {
     }
   }
 
-  function fetchIp() {
-    if (!ipProcess.running) {
-      root.ipState = "checking"
-      ipProcess.running = true
+  function fetchIp(force) {
+    if (ipProcess.running) {
+      if (force) {
+        root.ipRequestSeq += 1
+        root.ipPendingRefresh = true
+        root.ipState = "checking"
+        root.ipValue = ""
+        ipProcess.running = false
+      }
+      return
     }
+    root.ipPendingRefresh = false
+    root.ipRequestSeq += 1
+    ipProcess.requestSeq = root.ipRequestSeq
+    root.ipState = "checking"
+    ipProcess.running = true
   }
 
   function openEnvEditor() {
@@ -253,6 +266,9 @@ Panel {
     if (opened) {
       root.actionErrorKey = ""
       root.refreshState()
+      if (!root.isBusy) {
+        root.fetchIp(false)
+      }
       if (!root.isProxyOn && !root.canEnableProxy) {
         Qt.callLater(root.focusAddressField)
       }
@@ -306,6 +322,7 @@ Panel {
       var isOn = (lines[0] || "").trim() === "on"
       var parsed = root.parseProxyAddress((lines[1] || "").trim())
       var addr = parsed.valid ? parsed.normalized : ""
+      var stateChanged = root.initialized && (isOn !== root.isProxyOn)
       root.isProxyOn = isOn
       if (!root.isBusy) {
         root.proxyTarget = -1
@@ -315,6 +332,9 @@ Panel {
         root.addressText = addr
       }
       root.initialized = true
+      if (stateChanged && root.opened && !root.isBusy) {
+        root.fetchIp(true)
+      }
     }
   }
 
@@ -356,8 +376,9 @@ Panel {
           root.addressText = nextNormalized
           root.savedAddress = nextNormalized
         }
-        root.ipState = "idle"
+        root.ipState = "checking"
         root.ipValue = ""
+        root.fetchIp(true)
       } else {
         root.actionErrorKey = "panel.actionFailed"
       }
@@ -382,11 +403,12 @@ Panel {
     }
   }
 
-  // 5. Explicit exit IP lookup (only triggered by user action).
+  // 5. Async exit IP lookup (triggered on panel open, proxy toggle, or Refresh button).
   // Pass --session so stale proxy env inherited by Quickshell at login is ignored.
   Process {
     id: ipProcess
     running: false
+    property int requestSeq: 0
     command: ["python3", root.scriptPath, "ip", "--session"]
     stdout: StdioCollector {
       id: ipStdout
@@ -397,6 +419,13 @@ Panel {
       waitForEnd: true
     }
     onExited: function(exitCode) {
+      if (requestSeq !== root.ipRequestSeq) {
+        if (root.ipPendingRefresh) {
+          root.ipPendingRefresh = false
+          Qt.callLater(function() { root.fetchIp(false) })
+        }
+        return
+      }
       root.logStderr("ip", ipStderr.text)
       var clean = root.sanitizePlainText(ipStdout.text, 80)
       if (exitCode === 0 && clean.length > 0) {
