@@ -5,8 +5,21 @@
 
 PROXY_CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/proxy-switch/env"
 PROXY_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/proxy_on"
-PROXY_ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/10-proxy.conf"
+PROXY_GSETTINGS_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/proxy-switch/gsettings.state"
+PROXY_ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/90-shicdev-proxy-switch.conf"
+PROXY_ENV_MARKER="# Managed by shicdev.proxy-switch"
+PROXY_GSETTINGS_MARKER="# Managed by shicdev.proxy-switch (gsettings snapshot v1)"
 PROXY_VARS=(http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY)
+PROXY_GSETTINGS_KEYS=(
+  "org.gnome.system.proxy.http host"
+  "org.gnome.system.proxy.http port"
+  "org.gnome.system.proxy.https host"
+  "org.gnome.system.proxy.https port"
+  "org.gnome.system.proxy.socks host"
+  "org.gnome.system.proxy.socks port"
+  "org.gnome.system.proxy ignore-hosts"
+  "org.gnome.system.proxy mode"
+)
 PROXY_DEFAULT_NO_PROXY="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,.local"
 
 _proxy_log_warn() {
@@ -45,31 +58,266 @@ _proxy_format_ignore_hosts() {
     item="${item//\'/\\\'}"
     out+="${out:+, }'$item'"
   done
-  printf '[%s]' "$out"
+  if [[ -z $out ]]; then
+    printf '@as []'
+  else
+    printf '[%s]' "$out"
+  fi
+}
+
+_proxy_is_managed_gsettings_key() {
+  local candidate="$1"
+  local entry
+  for entry in "${PROXY_GSETTINGS_KEYS[@]}"; do
+    [[ $entry == "$candidate" ]] && return 0
+  done
+  return 1
+}
+
+_proxy_gsettings_get() {
+  local schema="$1"
+  local key="$2"
+  local val
+  val=$(gsettings get "$schema" "$key" 2>/dev/null) || return 1
+  [[ -n $val && $val != *$'\n'* ]] || return 1
+  printf '%s' "$val"
+}
+
+_proxy_gsettings_set() {
+  local schema="$1"
+  local key="$2"
+  local value="$3"
+  local err
+  if ! err=$(gsettings set "$schema" "$key" "$value" 2>&1 >/dev/null); then
+    err="${err//$'\n'/ }"
+    _proxy_log_warn "Command 'gsettings set $schema $key $value' failed${err:+: ${err:0:160}}"
+    return 1
+  fi
+  return 0
+}
+
+_proxy_is_owned_gsettings_state() {
+  local path="${1:-$PROXY_GSETTINGS_STATE}"
+  [[ -f $path && ! -L $path && -r $path ]] || return 1
+  local first_line=""
+  IFS= read -r first_line <"$path" || return 1
+  first_line="${first_line%$'\r'}"
+  [[ $first_line == "$PROXY_GSETTINGS_MARKER" ]]
+}
+
+_proxy_gsettings_load_state() {
+  local -n _prev_ref="$1"
+  local -n _applied_ref="$2"
+  _proxy_is_owned_gsettings_state "$PROXY_GSETTINGS_STATE" || return 0
+
+  local line cur_id="" cur_prev="" has_prev=0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line="${line%$'\r'}"
+    case "$line" in
+      KEY\ *)
+        cur_id="${line#KEY }"
+        cur_prev=""
+        has_prev=0
+        ;;
+      PREV\ *)
+        if [[ -n $cur_id ]]; then
+          cur_prev="${line#PREV }"
+          has_prev=1
+        fi
+        ;;
+      APPLIED\ *)
+        if [[ -n $cur_id && $has_prev -eq 1 ]]; then
+          if _proxy_is_managed_gsettings_key "$cur_id"; then
+            _prev_ref["$cur_id"]="$cur_prev"
+            _applied_ref["$cur_id"]="${line#APPLIED }"
+          fi
+          cur_id=""
+          cur_prev=""
+          has_prev=0
+        fi
+        ;;
+    esac
+  done <"$PROXY_GSETTINGS_STATE"
+}
+
+_proxy_gsettings_save_state() {
+  local -n _prev_ref="$1"
+  local -n _applied_ref="$2"
+
+  if (( ${#_prev_ref[@]} == 0 )); then
+    if _proxy_is_owned_gsettings_state "$PROXY_GSETTINGS_STATE"; then
+      rm -f "$PROXY_GSETTINGS_STATE"
+    fi
+    return 0
+  fi
+
+  if [[ -L $PROXY_GSETTINGS_STATE || -e $PROXY_GSETTINGS_STATE ]] && ! _proxy_is_owned_gsettings_state "$PROXY_GSETTINGS_STATE"; then
+    _proxy_log_warn "Refusing to overwrite unmanaged GSettings state file $PROXY_GSETTINGS_STATE."
+    return 1
+  fi
+
+  local dir tmp entry
+  dir="$(dirname "$PROXY_GSETTINGS_STATE")"
+  if ! mkdir -p "$dir" || ! tmp="$(mktemp "$dir/.gsettings.state.XXXXXX")"; then
+    _proxy_log_warn "Failed to prepare GSettings state file $PROXY_GSETTINGS_STATE."
+    return 1
+  fi
+
+  {
+    printf '%s\n' "$PROXY_GSETTINGS_MARKER"
+    for entry in "${PROXY_GSETTINGS_KEYS[@]}"; do
+      if [[ -n ${_prev_ref[$entry]+x} && -n ${_applied_ref[$entry]+x} ]]; then
+        printf 'KEY %s\nPREV %s\nAPPLIED %s\n' "$entry" "${_prev_ref[$entry]}" "${_applied_ref[$entry]}"
+      fi
+    done
+  } >"$tmp"
+
+  if ! mv "$tmp" "$PROXY_GSETTINGS_STATE"; then
+    rm -f "$tmp"
+    _proxy_log_warn "Failed to write GSettings state file $PROXY_GSETTINGS_STATE."
+    return 1
+  fi
 }
 
 _proxy_gsettings_on() {
   _proxy_has_gsettings || return 0
+
+  if [[ -L $PROXY_GSETTINGS_STATE || -e $PROXY_GSETTINGS_STATE ]] && ! _proxy_is_owned_gsettings_state "$PROXY_GSETTINGS_STATE"; then
+    _proxy_log_warn "Refusing to use unmanaged GSettings state file $PROXY_GSETTINGS_STATE; leaving desktop proxy unchanged."
+    return 0
+  fi
+  local gstate_dir
+  gstate_dir="$(dirname "$PROXY_GSETTINGS_STATE")"
+  if ! mkdir -p "$gstate_dir" || [[ ! -w $gstate_dir ]]; then
+    _proxy_log_warn "Failed to prepare writable GSettings state directory; leaving desktop proxy unchanged."
+    return 0
+  fi
+
   local g_host="$PROXY_HOST"
   if [[ $g_host == \[*\] ]]; then
     g_host="${g_host:1:${#g_host}-2}"
   fi
+  g_host="${g_host//\\/\\\\}"
+  g_host="${g_host//\'/\\\'}"
+
   local ignore_hosts
   ignore_hosts="$(_proxy_format_ignore_hosts "$PROXY_NO_PROXY")"
 
-  _proxy_run_desktop gsettings set org.gnome.system.proxy.http host "'$g_host'"
-  _proxy_run_desktop gsettings set org.gnome.system.proxy.http port "$PROXY_PORT"
-  _proxy_run_desktop gsettings set org.gnome.system.proxy.https host "'$g_host'"
-  _proxy_run_desktop gsettings set org.gnome.system.proxy.https port "$PROXY_PORT"
-  _proxy_run_desktop gsettings set org.gnome.system.proxy.socks host "'$g_host'"
-  _proxy_run_desktop gsettings set org.gnome.system.proxy.socks port "$PROXY_PORT"
-  _proxy_run_desktop gsettings set org.gnome.system.proxy ignore-hosts "$ignore_hosts"
-  _proxy_run_desktop gsettings set org.gnome.system.proxy mode "'manual'"
+  local -A old_prev=()
+  local -A old_applied=()
+  _proxy_gsettings_load_state old_prev old_applied
+
+  local -A new_prev=()
+  local -A new_applied=()
+
+  local -A targets=(
+    ["org.gnome.system.proxy.http host"]="'$g_host'"
+    ["org.gnome.system.proxy.http port"]="$PROXY_PORT"
+    ["org.gnome.system.proxy.https host"]="'$g_host'"
+    ["org.gnome.system.proxy.https port"]="$PROXY_PORT"
+    ["org.gnome.system.proxy.socks host"]="'$g_host'"
+    ["org.gnome.system.proxy.socks port"]="$PROXY_PORT"
+    ["org.gnome.system.proxy ignore-hosts"]="$ignore_hosts"
+    ["org.gnome.system.proxy mode"]="'manual'"
+  )
+
+  local entry schema key target current baseline applied
+  for entry in "${PROXY_GSETTINGS_KEYS[@]}"; do
+    schema="${entry% *}"
+    key="${entry#* }"
+    target="${targets[$entry]}"
+
+    if ! current="$(_proxy_gsettings_get "$schema" "$key")"; then
+      _proxy_log_warn "Failed to read GSettings key '$schema $key'; leaving it unchanged."
+      if [[ -n ${old_prev[$entry]+x} && -n ${old_applied[$entry]+x} ]]; then
+        new_prev["$entry"]="${old_prev[$entry]}"
+        new_applied["$entry"]="${old_applied[$entry]}"
+      fi
+      continue
+    fi
+
+    if [[ -n ${old_prev[$entry]+x} && -n ${old_applied[$entry]+x} && $current == "${old_applied[$entry]}" ]]; then
+      baseline="${old_prev[$entry]}"
+    else
+      baseline="$current"
+    fi
+
+    if [[ $current == "$target" ]]; then
+      applied="$current"
+    else
+      if ! _proxy_gsettings_set "$schema" "$key" "$target"; then
+        if [[ -n ${old_prev[$entry]+x} && -n ${old_applied[$entry]+x} && $current == "${old_applied[$entry]}" ]]; then
+          new_prev["$entry"]="${old_prev[$entry]}"
+          new_applied["$entry"]="${old_applied[$entry]}"
+        fi
+        continue
+      fi
+      if ! applied="$(_proxy_gsettings_get "$schema" "$key")"; then
+        applied="$target"
+      fi
+    fi
+
+    if [[ $baseline != "$applied" ]]; then
+      new_prev["$entry"]="$baseline"
+      new_applied["$entry"]="$applied"
+    fi
+  done
+
+  _proxy_gsettings_save_state new_prev new_applied
 }
 
 _proxy_gsettings_off() {
   _proxy_has_gsettings || return 0
-  _proxy_run_desktop gsettings set org.gnome.system.proxy mode "'none'"
+  _proxy_is_owned_gsettings_state "$PROXY_GSETTINGS_STATE" || return 0
+
+  local -A prev_map=()
+  local -A applied_map=()
+  _proxy_gsettings_load_state prev_map applied_map
+
+  local -A rem_prev=()
+  local -A rem_applied=()
+
+  local -a order=()
+  local mode_key="org.gnome.system.proxy mode"
+  local mode_first=0
+  if [[ -n ${prev_map[$mode_key]+x} && ${prev_map[$mode_key]} != "'manual'" ]]; then
+    mode_first=1
+    order+=("$mode_key")
+  fi
+  local entry
+  for entry in "${PROXY_GSETTINGS_KEYS[@]}"; do
+    [[ $entry == "$mode_key" ]] && continue
+    order+=("$entry")
+  done
+  if (( mode_first == 0 )); then
+    order+=("$mode_key")
+  fi
+
+  local schema key current
+  for entry in "${order[@]}"; do
+    [[ -n ${prev_map[$entry]+x} && -n ${applied_map[$entry]+x} ]] || continue
+    schema="${entry% *}"
+    key="${entry#* }"
+
+    if ! current="$(_proxy_gsettings_get "$schema" "$key")"; then
+      _proxy_log_warn "Failed to read GSettings key '$schema $key'; leaving it unchanged."
+      rem_prev["$entry"]="${prev_map[$entry]}"
+      rem_applied["$entry"]="${applied_map[$entry]}"
+      continue
+    fi
+
+    # Preserve edits made after activation.
+    if [[ $current != "${applied_map[$entry]}" ]]; then
+      continue
+    fi
+
+    if ! _proxy_gsettings_set "$schema" "$key" "${prev_map[$entry]}"; then
+      rem_prev["$entry"]="${prev_map[$entry]}"
+      rem_applied["$entry"]="${applied_map[$entry]}"
+    fi
+  done
+
+  _proxy_gsettings_save_state rem_prev rem_applied
 }
 
 _proxy_is_valid_host() {
@@ -119,8 +367,8 @@ _proxy_load_config() {
     done <"$PROXY_CONFIG_FILE"
   fi
 
-  # Fallback for upgrades where proxy is already active via 10-proxy.conf before env exists.
-  if [[ -z $PROXY_HOST && -z $PROXY_PORT && -f $PROXY_STATE && -r $PROXY_ENV_FILE ]]; then
+  # Fallback when proxy is already active via our managed environment.d file before env exists.
+  if [[ -z $PROXY_HOST && -z $PROXY_PORT && -f $PROXY_STATE ]] && _proxy_is_owned_env_file "$PROXY_ENV_FILE"; then
     local active_url host_port
     active_url=$(sed -n 's/^http_proxy=http:\/\///p' "$PROXY_ENV_FILE" | head -n 1)
     host_port="${active_url%/}"
@@ -175,16 +423,35 @@ _proxy_sync_env() {
   fi
 }
 
+_proxy_is_owned_env_file() {
+  local path="${1:-$PROXY_ENV_FILE}"
+  [[ -f $path && ! -L $path && -r $path ]] || return 1
+  local first_line=""
+  IFS= read -r first_line <"$path" || return 1
+  first_line="${first_line%$'\r'}"
+  [[ $first_line == "$PROXY_ENV_MARKER" ]]
+}
+
+_proxy_check_env_file_collision() {
+  if [[ -L $PROXY_ENV_FILE || -e $PROXY_ENV_FILE ]] && ! _proxy_is_owned_env_file "$PROXY_ENV_FILE"; then
+    _proxy_log_err "Refusing to overwrite unmanaged environment file $PROXY_ENV_FILE."
+    return 1
+  fi
+  return 0
+}
+
 _proxy_write_env_file() {
+  _proxy_check_env_file_collision || return 1
   local h="http://$PROXY_HOST:$PROXY_PORT"
   local s="socks5://$PROXY_HOST:$PROXY_PORT"
   local dir tmp
   dir="$(dirname "$PROXY_ENV_FILE")"
-  if ! mkdir -p "$dir" || ! tmp="$(mktemp "$dir/.10-proxy.conf.XXXXXX")"; then
+  if ! mkdir -p "$dir" || ! tmp="$(mktemp "$dir/.90-shicdev-proxy-switch.conf.XXXXXX")"; then
     _proxy_log_err "Failed to prepare environment file $PROXY_ENV_FILE."
     return 1
   fi
   if ! cat >"$tmp" <<EOF || ! mv "$tmp" "$PROXY_ENV_FILE"; then
+$PROXY_ENV_MARKER
 # Persistent proxy environment for terminal, user services, and GUI launches.
 http_proxy=$h
 https_proxy=$h
@@ -282,9 +549,16 @@ proxy_on() {
     return 1
   fi
 
-  _proxy_write_env_file || return 1
+  _proxy_check_env_file_collision || return 1
+
+  local had_state=0
+  [[ -f $PROXY_STATE ]] && had_state=1
   if ! mkdir -p "$(dirname "$PROXY_STATE")" || ! touch "$PROXY_STATE"; then
     _proxy_log_err "Failed to create state file $PROXY_STATE."
+    return 1
+  fi
+  if ! _proxy_write_env_file; then
+    (( had_state == 0 )) && rm -f "$PROXY_STATE"
     return 1
   fi
   _proxy_export
@@ -298,14 +572,35 @@ proxy_on() {
 }
 
 proxy_off() {
-  if ! rm -f "$PROXY_STATE" "$PROXY_ENV_FILE"; then
-    _proxy_log_err "Failed to remove proxy state files."
-    return 1
+  local had_plugin_state=0
+  [[ -f $PROXY_STATE ]] && had_plugin_state=1
+  _proxy_is_owned_env_file "$PROXY_ENV_FILE" && had_plugin_state=1
+  _proxy_is_owned_gsettings_state "$PROXY_GSETTINGS_STATE" && had_plugin_state=1
+
+  if [[ -L $PROXY_ENV_FILE || -e $PROXY_ENV_FILE ]]; then
+    if _proxy_is_owned_env_file "$PROXY_ENV_FILE"; then
+      if ! rm -f "$PROXY_ENV_FILE"; then
+        _proxy_log_err "Failed to remove environment file $PROXY_ENV_FILE."
+        return 1
+      fi
+    else
+      _proxy_log_warn "Leaving unmanaged environment file $PROXY_ENV_FILE untouched."
+    fi
   fi
+
+  if [[ -f $PROXY_STATE || -L $PROXY_STATE ]]; then
+    if ! rm -f "$PROXY_STATE"; then
+      _proxy_log_err "Failed to remove proxy state file $PROXY_STATE."
+      return 1
+    fi
+  fi
+
   unset "${PROXY_VARS[@]}"
 
-  _proxy_run_desktop systemctl --user daemon-reload
-  _proxy_run_desktop systemctl --user unset-environment "${PROXY_VARS[@]}"
+  if (( had_plugin_state == 1 )); then
+    _proxy_run_desktop systemctl --user daemon-reload
+    _proxy_run_desktop systemctl --user unset-environment "${PROXY_VARS[@]}"
+  fi
   _proxy_gsettings_off
 
   echo "Proxy disabled (terminal + systemd GUI + GSettings)"

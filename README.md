@@ -23,9 +23,9 @@ When enabled, it exports:
 
 Toggling the proxy synchronizes four layers in one click:
 
-1. **GSettings (`org.gnome.system.proxy`)**: Sets `mode` (`manual` / `none`), `http` / `https` / `socks` host & port, and `ignore-hosts` for live-reloading browsers and desktop apps.
+1. **GSettings (`org.gnome.system.proxy`)**: Snapshots existing desktop proxy settings before applying `manual` mode (`http` / `https` / `socks` host & port and `ignore-hosts`), and restores only the plugin-changed keys on disable while preserving edits made after activation.
 2. **Session environment (`systemctl --user` & D-Bus)**: Imports or unsets proxy variables so apps launched via Omarchy (`uwsm-app`) and user services pick up the change.
-3. **Persistent desktop config (`~/.config/environment.d/10-proxy.conf`)**: Persists the proxy environment across logins.
+3. **Persistent desktop config (`~/.config/environment.d/90-shicdev-proxy-switch.conf`)**: Uses a plugin-owned `environment.d` file with ownership and collision checks so existing user or third-party proxy files are never overwritten or deleted.
 4. **Terminal shells (`~/.local/state/proxy_on` + optional `~/.bashrc`)**: Keeps interactive terminals in sync with the active state.
 
 ## What Takes Effect When
@@ -58,7 +58,7 @@ omarchy plugin remove shicdev.proxy-switch
 
 ### Optional: Terminal Shell Integration
 
-The bar plugin works out of the box for systemd user services, D-Bus activation, and GUI apps (`~/.config/environment.d/10-proxy.conf`).
+The bar plugin works out of the box for systemd user services, D-Bus activation, and GUI apps (`~/.config/environment.d/90-shicdev-proxy-switch.conf`).
 
 To also sync interactive Bash terminals automatically and get `proxy_on` / `proxy_off` / `proxy_toggle` / `proxy_status` commands, add one line to `~/.bashrc`:
 
@@ -80,7 +80,8 @@ PROXY_NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,.
 
 Runtime files managed automatically when toggling:
 - `~/.local/state/proxy_on` — active state marker
-- `~/.config/environment.d/10-proxy.conf` — persistent systemd/GUI environment file
+- `~/.local/state/proxy-switch/gsettings.state` — GSettings snapshot used to restore previous desktop proxy settings
+- `~/.config/environment.d/90-shicdev-proxy-switch.conf` — plugin-owned persistent systemd/GUI environment file
 
 ---
 
