@@ -58,7 +58,8 @@ class ProxyTestCase(unittest.TestCase):
         self._tmp.cleanup()
 
     def _install_mocks(self) -> None:
-        systemctl_script = f"""#!/usr/bin/env bash
+        systemctl_script = f"""#!/bin/bash
+export PATH="/usr/bin:/bin"
 db="{self.sd_db}"
 log="{self.sd_log}"
 state_file="{self.state_file}"
@@ -116,7 +117,8 @@ case "${{1:-}}" in
 esac
 exit 1
 """
-        dbus_script = f"""#!/usr/bin/env bash
+        dbus_script = f"""#!/bin/bash
+export PATH="/usr/bin:/bin"
 if [[ -n ${{MOCK_DBUS_FAIL:-}} ]]; then
   echo "dbus unavailable" >&2
   exit 1
@@ -124,12 +126,16 @@ fi
 printf '%s\\n' "$*" >>"{self.dbus_log}"
 exit 0
 """
-        gsettings_script = f"""#!/usr/bin/env bash
+        gsettings_script = f"""#!/bin/bash
+export PATH="/usr/bin:/bin"
 db="{self.gs_db}"
 log="{self.gs_log}"
 state_file="{self.state_file}"
 case "${{1:-}}" in
   list-schemas)
+    if [[ -n ${{MOCK_GSETTINGS_NO_SCHEMA:-}} ]]; then
+      exit 0
+    fi
     echo "org.gnome.system.proxy"
     exit 0
     ;;
@@ -703,6 +709,82 @@ exit 1
         self.assertEqual(self.gs_value("org.gnome.system.proxy.http", "host"), "'orig.proxy'")
         self.assertEqual(self.gs_value("org.gnome.system.proxy.http", "port"), "8080")
         self.assertEqual(self.sd_value("http_proxy"), "http://orig.proxy:8080")
+
+    def test_reactivation_with_unavailable_layers_preserves_recovery_records(self) -> None:
+        self.seed_gsettings(mode="'auto'", http_host="'orig.proxy'", http_port="8080")
+        self.seed_systemd({"http_proxy": "http://orig.proxy:8080", "no_proxy": "localhost,.orig"})
+
+        # Initial activation with all desktop layers available
+        self.assertEqual(self.run_proxy("on", TEST_PROXY_HOST, "7890").returncode, 0)
+        self.assertEqual(self.gs_value("org.gnome.system.proxy", "mode"), "'manual'")
+        self.assertEqual(self.gs_value("org.gnome.system.proxy.http", "port"), "7890")
+        self.assertEqual(self.sd_value("http_proxy"), "http://127.0.0.1:7890")
+
+        # 1. Reactivate while gsettings schema is temporarily unavailable
+        res_no_schema = self.run_proxy(
+            "on",
+            TEST_PROXY_HOST,
+            "7891",
+            extra_env={"MOCK_GSETTINGS_NO_SCHEMA": "1"},
+        )
+        self.assertEqual(res_no_schema.returncode, 0, res_no_schema.stderr)
+        self.assertIn("WARN:", res_no_schema.stderr)
+        self.assertEqual(self.sd_value("http_proxy"), "http://127.0.0.1:7891")
+
+        # 2. Reactivate while gsettings binary is missing from PATH (only systemctl present)
+        sd_only_bin = self.tmp / "sd-only-bin"
+        sd_only_bin.mkdir()
+        (sd_only_bin / "systemctl").symlink_to(self.bin_dir / "systemctl")
+        (sd_only_bin / "dbus-update-activation-environment").symlink_to(
+            self.bin_dir / "dbus-update-activation-environment"
+        )
+        res_no_gs = self.run_proxy(
+            "on",
+            TEST_PROXY_HOST,
+            "7892",
+            extra_env={"PATH": str(sd_only_bin)},
+        )
+        self.assertEqual(res_no_gs.returncode, 0, res_no_gs.stderr)
+        self.assertIn("WARN:", res_no_gs.stderr)
+        self.assertEqual(self.sd_value("http_proxy"), "http://127.0.0.1:7892")
+
+        # 3. Reactivate while systemctl is missing from PATH (only gsettings present)
+        gs_only_bin = self.tmp / "gs-only-bin"
+        gs_only_bin.mkdir()
+        (gs_only_bin / "gsettings").symlink_to(self.bin_dir / "gsettings")
+        res_no_sd = self.run_proxy(
+            "on",
+            TEST_PROXY_HOST,
+            "7893",
+            extra_env={"PATH": str(gs_only_bin)},
+        )
+        self.assertEqual(res_no_sd.returncode, 0, res_no_sd.stderr)
+        self.assertIn("WARN:", res_no_sd.stderr)
+        self.assertEqual(self.gs_value("org.gnome.system.proxy.http", "port"), "7893")
+
+        # 4. Once both layers are available again, off restores BOTH original baselines!
+        off_res = self.run_proxy("off")
+        self.assertEqual(off_res.returncode, 0, off_res.stderr)
+        self.assertFalse(self.state_file.exists())
+        self.assertEqual(self.gs_value("org.gnome.system.proxy", "mode"), "'auto'")
+        self.assertEqual(self.gs_value("org.gnome.system.proxy.http", "host"), "'orig.proxy'")
+        self.assertEqual(self.gs_value("org.gnome.system.proxy.http", "port"), "8080")
+        self.assertEqual(self.sd_value("http_proxy"), "http://orig.proxy:8080")
+        self.assertEqual(self.sd_value("no_proxy"), "localhost,.orig")
+        self.assertIsNone(self.sd_value("https_proxy"))
+
+    def test_snapshot_save_failure_preserves_saved_config(self) -> None:
+        self.assertEqual(self.run_proxy("set-address", "10.0.0.9", "8080").returncode, 0)
+        orig_cfg = self.config_file.read_text(encoding="utf-8")
+
+        state_dir = self.state_file.parent
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state_dir.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        res = self.run_proxy("on", TEST_PROXY_HOST, TEST_PROXY_PORT)
+        state_dir.chmod(0o700)
+
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self.config_file.read_text(encoding="utf-8"), orig_cfg)
 
 
 if str(REPO_DIR) not in sys.path:

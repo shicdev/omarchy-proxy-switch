@@ -1061,6 +1061,10 @@ class ProxySwitch:
             if sd_plan is None:
                 log_err("Aborting activation: unable to read systemd user environment.")
                 return 1
+        elif old_sd:
+            log_warn(
+                "Systemd user manager is unavailable; preserving existing systemd recovery records."
+            )
 
         gs_plan: _GSettingsPlan | None = None
         if has_gsettings():
@@ -1068,13 +1072,10 @@ class ProxySwitch:
             if gs_plan is None:
                 log_err("Aborting activation: unable to read GNOME proxy settings.")
                 return 1
-
-        if should_save_cfg:
-            try:
-                self.save_config(cfg)
-            except OSError as exc:
-                log_err(f"Failed to write config file {self.paths.config_file}: {exc}")
-                return 1
+        elif old_gs:
+            log_warn(
+                "GNOME proxy schema is unavailable; preserving existing GSettings recovery records."
+            )
 
         pre_env = (
             old_env.plan_update(new_env_content)
@@ -1084,8 +1085,8 @@ class ProxySwitch:
         pre_state = RecoveryState(
             active=True,
             env_file=pre_env,
-            systemd=sd_plan.pre_records if sd_plan is not None else {},
-            gsettings=gs_plan.pre_records if gs_plan is not None else {},
+            systemd=sd_plan.pre_records if sd_plan is not None else dict(old_sd),
+            gsettings=gs_plan.pre_records if gs_plan is not None else dict(old_gs),
         )
 
         # Phase 2: Persist WAL recovery snapshot BEFORE mutating live settings.
@@ -1116,12 +1117,19 @@ class ProxySwitch:
             return 1
 
         had_error = False
-        final_sd: dict[str, SystemdRecord] = {}
+        if should_save_cfg:
+            try:
+                self.save_config(cfg)
+            except OSError as exc:
+                log_err(f"Failed to write config file {self.paths.config_file}: {exc}")
+                had_error = True
+
+        final_sd: dict[str, SystemdRecord] = dict(old_sd)
         if sd_plan is not None:
             final_sd, sd_err = self._apply_systemd(sd_plan, pre_state.systemd)
             had_error = had_error or sd_err
 
-        final_gs: dict[str, GSettingsRecord] = {}
+        final_gs: dict[str, GSettingsRecord] = dict(old_gs)
         if gs_plan is not None:
             final_gs, gs_err = self._apply_gsettings(gs_plan, old_gs)
             had_error = had_error or gs_err
