@@ -2,7 +2,7 @@
   "panel.title": "프록시 전환",
   "panel.statusOn": "활성 · 터미널 및 GUI",
   "panel.statusOff": "비활성",
-  "panel.addressLabel": "프록시 주소 (HTTP/SOCKS5)",
+  "panel.addressLabel": "프록시 주소 (혼합 HTTP + SOCKS5)",
   "panel.addressPlaceholder": "127.0.0.1:7890",
   "panel.lockedHint": "주소를 수정하려면 프록시를 끄세요",
   "panel.emptyHint": "활성화하려면 프록시 주소를 입력하세요",

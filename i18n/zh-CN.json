@@ -2,7 +2,7 @@
   "panel.title": "网络代理",
   "panel.statusOn": "已开启 · 终端与 GUI",
   "panel.statusOff": "已关闭",
-  "panel.addressLabel": "代理地址 (HTTP/SOCKS5)",
+  "panel.addressLabel": "代理地址（混合 HTTP + SOCKS5）",
   "panel.addressPlaceholder": "127.0.0.1:7890",
   "panel.lockedHint": "关闭代理后可修改地址",
   "panel.emptyHint": "请先输入代理地址后再开启",

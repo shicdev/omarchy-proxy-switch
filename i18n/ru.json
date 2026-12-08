@@ -2,7 +2,7 @@
   "panel.title": "Прокси",
   "panel.statusOn": "Включён · Терминал и GUI",
   "panel.statusOff": "Отключён",
-  "panel.addressLabel": "Адрес прокси (HTTP/SOCKS5)",
+  "panel.addressLabel": "Адрес прокси (смешанный HTTP + SOCKS5)",
   "panel.addressPlaceholder": "127.0.0.1:7890",
   "panel.lockedHint": "Отключите прокси, чтобы изменить адрес",
   "panel.emptyHint": "Введите адрес прокси для включения",

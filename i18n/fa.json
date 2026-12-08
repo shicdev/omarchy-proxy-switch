@@ -2,7 +2,7 @@
   "panel.title": "کلید پروکسی",
   "panel.statusOn": "فعال · ترمینال و GUI",
   "panel.statusOff": "غیرفعال",
-  "panel.addressLabel": "نشانی پروکسی (HTTP/SOCKS5)",
+  "panel.addressLabel": "نشانی پروکسی (ترکیبی HTTP + SOCKS5)",
   "panel.addressPlaceholder": "127.0.0.1:7890",
   "panel.lockedHint": "برای ویرایش نشانی، پروکسی را غیرفعال کنید",
   "panel.emptyHint": "برای فعال‌سازی، نشانی پروکسی را وارد کنید",

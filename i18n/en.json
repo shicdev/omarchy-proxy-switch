@@ -2,7 +2,7 @@
   "panel.title": "Proxy Switch",
   "panel.statusOn": "Active · Terminal & GUI",
   "panel.statusOff": "Disabled",
-  "panel.addressLabel": "Proxy Address (HTTP/SOCKS5)",
+  "panel.addressLabel": "Proxy Address (Mixed HTTP + SOCKS5)",
   "panel.addressPlaceholder": "127.0.0.1:7890",
   "panel.lockedHint": "Disable proxy to edit address",
   "panel.emptyHint": "Enter a proxy address to enable",
