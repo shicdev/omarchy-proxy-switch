@@ -101,6 +101,14 @@ python3 ~/.config/omarchy/plugins/shicdev.proxy-switch/proxy.py ip
 
 ---
 
+## SSH Remote Sessions
+
+`~/.config/environment.d/90-shicdev-proxy-switch.conf` and `systemctl --user` only apply to desktop sessions and systemd user services. Non-interactive SSH sessions (such as VS Code / Antigravity Remote SSH servers) do not load `environment.d` automatically.
+
+For SSH Remote IDEs, either:
+- Set `http.proxy` in the **Remote** settings (e.g., `http://127.0.0.1:7890`) and reload the window, or
+- Enable `PermitUserEnvironment yes` in `/etc/ssh/sshd_config` (and restart `sshd`) if you manage `~/.ssh/environment` separately.
+
 ## Repository Structure
 
 ```text
