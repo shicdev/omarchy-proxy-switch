@@ -1,7 +1,5 @@
 """Comprehensive isolated unit and behavioral tests for proxy.py."""
 
-from __future__ import annotations
-
 import json
 import os
 import stat
@@ -10,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import override
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 PROXY_PY = REPO_DIR / "proxy.py"
@@ -20,9 +19,10 @@ TEST_PROXY_PORT = "7890"
 
 
 class ProxyTestCase(unittest.TestCase):
+    @override
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.addCleanup(self._restore_permissions)
         self.bin_dir = self.tmp / "bin"
         self.config_home = self.tmp / "config"
         self.state_home = self.tmp / "state"
@@ -50,12 +50,11 @@ class ProxyTestCase(unittest.TestCase):
         self.seed_gsettings()
         self.seed_systemd()
 
-    def tearDown(self) -> None:
+    def _restore_permissions(self) -> None:
         # Restore permissions in case a test chmod'd a directory read-only.
         for path in (self.state_home, self.state_home / "proxy-switch", self.config_home):
             if path.exists():
                 path.chmod(0o700)
-        self._tmp.cleanup()
 
     def _install_mocks(self) -> None:
         systemctl_script = f"""#!/bin/bash
@@ -829,36 +828,38 @@ exit 1
             "XDG_STATE_HOME": str(self.state_home),
             "MOCK_GSETTINGS_DELAY": "0.15",
         }
-        p1 = subprocess.Popen(
-            [sys.executable, str(PROXY_PY), "on", TEST_PROXY_HOST, "7890"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-        )
-        p2 = subprocess.Popen(
-            [sys.executable, str(PROXY_PY), "on", TEST_PROXY_HOST, "7891"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-        )
-        out1, err1 = p1.communicate(timeout=10)
-        out2, err2 = p2.communicate(timeout=10)
-        self.assertEqual(p1.returncode, 0, err1 or out1)
-        self.assertEqual(p2.returncode, 0, err2 or out2)
+        with (
+            subprocess.Popen(
+                [sys.executable, str(PROXY_PY), "on", TEST_PROXY_HOST, "7890"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            ) as p1,
+            subprocess.Popen(
+                [sys.executable, str(PROXY_PY), "on", TEST_PROXY_HOST, "7891"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            ) as p2,
+        ):
+            out1, err1 = p1.communicate(timeout=10)
+            out2, err2 = p2.communicate(timeout=10)
+            self.assertEqual(p1.returncode, 0, err1 or out1)
+            self.assertEqual(p2.returncode, 0, err2 or out2)
         self.assertTrue(self.state_file.exists())
 
         # Overlapping toggle while active must cleanly deactivate and restore baselines
-        p_off = subprocess.Popen(
+        with subprocess.Popen(
             [sys.executable, str(PROXY_PY), "toggle"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             env=env,
-        )
-        out_off, err_off = p_off.communicate(timeout=10)
-        self.assertEqual(p_off.returncode, 0, err_off or out_off)
+        ) as p_off:
+            out_off, err_off = p_off.communicate(timeout=10)
+            self.assertEqual(p_off.returncode, 0, err_off or out_off)
         self.assertFalse(self.state_file.exists())
         self.assertFalse(self.managed_env.exists())
         self.assertEqual(self.gs_value("org.gnome.system.proxy", "mode"), "'auto'")
@@ -906,6 +907,8 @@ class ValueObjectAndStateTests(unittest.TestCase):
             proxy.ProxyPort.parse("7890\n")
         with self.assertRaises(proxy.ValidationError):
             proxy.ProxyPort(0)
+        with self.assertRaises(proxy.ValidationError):
+            proxy.ProxyPort(True)
         with self.assertRaises(proxy.ValidationError):
             proxy.NoProxyList.parse("localhost,foo bar")
         with self.assertRaises(proxy.ValidationError):

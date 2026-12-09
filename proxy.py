@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Self-contained proxy switch backend for Omarchy bar & terminal."""
 
-from __future__ import annotations
-
 import errno
 import fcntl
 import ipaddress
@@ -14,10 +12,12 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Collection, Generator, Sequence
 from contextlib import contextmanager
+from copy import replace
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Self, TypeIs
 
 LOG_PREFIX = "[shicdev.proxy-switch]"
 STATE_MANAGED_BY = "shicdev.proxy-switch"
@@ -78,12 +78,17 @@ def sanitize_terminal_text(val: object, max_len: int = 80) -> str:
     return " ".join(text.split())[:max_len]
 
 
+def _gvariant_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
 # ---------------------------------------------------------------------------
 # Validated Value Objects ("Parse, don't validate")
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProxyHost:
     """Validated IPv4 address, bracketed IPv6 literal, or DNS hostname."""
 
@@ -116,22 +121,25 @@ class ProxyHost:
     @property
     def gsettings_literal(self) -> str:
         raw = self.value[1:-1] if self.value.startswith("[") else self.value
-        escaped = raw.replace("\\", "\\\\").replace("'", "\\'")
-        return f"'{escaped}'"
+        return _gvariant_quote(raw)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProxyPort:
     """Validated TCP port in range 1-65535."""
 
     value: int
 
     def __post_init__(self) -> None:
-        if not isinstance(self.value, int) or not (1 <= self.value <= 65535):
+        if (
+            isinstance(self.value, bool)
+            or not isinstance(self.value, int)
+            or not (1 <= self.value <= 65535)
+        ):
             raise ValidationError("Invalid proxy port (expected 1-65535).")
 
     @classmethod
-    def parse(cls, raw: str) -> ProxyPort:
+    def parse(cls, raw: str) -> Self:
         if "\n" in raw or "\r" in raw or not _PORT_RE.fullmatch(raw):
             raise ValidationError("Invalid proxy port (expected 1-65535).")
         return cls(int(raw))
@@ -141,7 +149,7 @@ class ProxyPort:
         return str(self.value)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProxyEndpoint:
     """Validated proxy host:port pair."""
 
@@ -149,7 +157,7 @@ class ProxyEndpoint:
     port: ProxyPort
 
     @classmethod
-    def parse(cls, host: str, port: str) -> ProxyEndpoint:
+    def parse(cls, host: str, port: str) -> Self:
         try:
             return cls(ProxyHost(host), ProxyPort.parse(port))
         except ValidationError as exc:
@@ -170,7 +178,7 @@ class ProxyEndpoint:
         return f"socks5://{self.address}"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NoProxyList:
     """Validated and normalized comma-separated no_proxy entries."""
 
@@ -189,7 +197,7 @@ class NoProxyList:
                     raise ValidationError(f"Invalid PROXY_NO_PROXY CIDR: {item!r}") from exc
 
     @classmethod
-    def parse(cls, raw: str) -> NoProxyList:
+    def parse(cls, raw: str) -> Self:
         if "\n" in raw or "\r" in raw or len(raw) > 2048:
             raise ValidationError("Invalid PROXY_NO_PROXY value.")
         items = tuple(part.strip() for part in raw.split(",") if part.strip())
@@ -203,15 +211,13 @@ class NoProxyList:
     def gsettings_literal(self) -> str:
         if not self.items:
             return "@as []"
-        formatted: list[str] = []
-        for item in self.items:
-            pattern = f"*{item}" if item.startswith(".") else item
-            escaped = pattern.replace("\\", "\\\\").replace("'", "\\'")
-            formatted.append(f"'{escaped}'")
-        return "[" + ", ".join(formatted) + "]"
+        formatted = [
+            _gvariant_quote(f"*{item}" if item.startswith(".") else item) for item in self.items
+        ]
+        return f"[{', '.join(formatted)}]"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProxyTarget:
     """Complete, guaranteed-valid proxy target ready to apply to all layers."""
 
@@ -257,7 +263,7 @@ class ProxyTarget:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProxyConfig:
     """Persisted user configuration from ~/.config/proxy-switch/env."""
 
@@ -265,7 +271,7 @@ class ProxyConfig:
     no_proxy_raw: str = DEFAULT_NO_PROXY
 
     @classmethod
-    def parse_text(cls, raw: str) -> ProxyConfig:
+    def parse_text(cls, raw: str) -> Self:
         host = ""
         port = ""
         no_proxy_raw = DEFAULT_NO_PROXY
@@ -291,8 +297,8 @@ class ProxyConfig:
                 endpoint = None
         return cls(endpoint=endpoint, no_proxy_raw=no_proxy_raw)
 
-    def with_endpoint(self, endpoint: ProxyEndpoint | None) -> ProxyConfig:
-        return ProxyConfig(endpoint=endpoint, no_proxy_raw=self.no_proxy_raw)
+    def with_endpoint(self, endpoint: ProxyEndpoint | None) -> "ProxyConfig":
+        return replace(self, endpoint=endpoint)
 
     def resolve_target(self, config_path: Path) -> ProxyTarget:
         if self.endpoint is None:
@@ -314,7 +320,7 @@ class ProxyConfig:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Paths:
     """Validated XDG-compliant runtime paths."""
 
@@ -333,7 +339,7 @@ class Paths:
         return fallback
 
     @classmethod
-    def from_env(cls) -> Paths:
+    def from_env(cls) -> Self:
         home = Path.home()
         config_home = cls._xdg_dir("XDG_CONFIG_HOME", home / ".config")
         state_home = cls._xdg_dir("XDG_STATE_HOME", home / ".local" / "state")
@@ -350,7 +356,7 @@ class Paths:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EnvFileRecord:
     """Snapshot of the plugin-owned environment.d file (with optional WAL pending content)."""
 
@@ -358,16 +364,16 @@ class EnvFileRecord:
     pending_content: str | None = None
 
     def matches(self, content: str) -> bool:
-        if not content.startswith(f"{ENV_MARKER}\n"):
-            return False
-        return content == self.applied_content or (
-            self.pending_content is not None and content == self.pending_content
+        return content.startswith(f"{ENV_MARKER}\n") and content in (
+            self.applied_content,
+            self.pending_content,
         )
 
-    def plan_update(self, new_content: str) -> EnvFileRecord:
-        if self.applied_content == new_content:
-            return EnvFileRecord(applied_content=new_content)
-        return EnvFileRecord(applied_content=self.applied_content, pending_content=new_content)
+    def plan_update(self, new_content: str) -> "EnvFileRecord":
+        return replace(
+            self,
+            pending_content=None if self.applied_content == new_content else new_content,
+        )
 
     def to_dict(self) -> dict[str, str]:
         out = {"applied_content": self.applied_content}
@@ -376,20 +382,19 @@ class EnvFileRecord:
         return out
 
     @classmethod
-    def from_dict(cls, raw: object) -> EnvFileRecord | None:
-        if not isinstance(raw, dict):
-            return None
-        applied = raw.get("applied_content")
-        pending = raw.get("pending_content")
-        if not isinstance(applied, str):
-            return None
-        return cls(
-            applied_content=applied,
-            pending_content=pending if isinstance(pending, str) else None,
-        )
+    def from_dict(cls, raw: object) -> Self | None:
+        match raw:
+            case {"applied_content": str(applied)}:
+                pending = raw.get("pending_content")
+                return cls(
+                    applied_content=applied,
+                    pending_content=pending if isinstance(pending, str) else None,
+                )
+            case _:
+                return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GSettingsRecord:
     """Rollback record for a single GSettings key."""
 
@@ -398,7 +403,7 @@ class GSettingsRecord:
     pending: str | None = None
 
     def matches(self, current: str) -> bool:
-        return current == self.applied or (self.pending is not None and current == self.pending)
+        return current in (self.applied, self.pending)
 
     def to_dict(self) -> dict[str, str]:
         out = {"prev": self.prev, "applied": self.applied}
@@ -407,20 +412,20 @@ class GSettingsRecord:
         return out
 
     @classmethod
-    def from_dict(cls, raw: object) -> GSettingsRecord | None:
-        if not isinstance(raw, dict):
-            return None
-        prev = raw.get("prev")
-        applied = raw.get("applied")
-        pending = raw.get("pending")
-        if not isinstance(prev, str) or not isinstance(applied, str):
-            return None
-        return cls(
-            prev=prev, applied=applied, pending=pending if isinstance(pending, str) else None
-        )
+    def from_dict(cls, raw: object) -> Self | None:
+        match raw:
+            case {"prev": str(prev), "applied": str(applied)}:
+                pending = raw.get("pending")
+                return cls(
+                    prev=prev,
+                    applied=applied,
+                    pending=pending if isinstance(pending, str) else None,
+                )
+            case _:
+                return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SystemdRecord:
     """Rollback record for a single systemd user environment variable."""
 
@@ -430,7 +435,7 @@ class SystemdRecord:
     pending: str | None = None
 
     def matches(self, current: str) -> bool:
-        return current == self.applied or (self.pending is not None and current == self.pending)
+        return current in (self.applied, self.pending)
 
     def to_dict(self) -> dict[str, object]:
         out: dict[str, object] = {
@@ -443,28 +448,43 @@ class SystemdRecord:
         return out
 
     @classmethod
-    def from_dict(cls, raw: object) -> SystemdRecord | None:
-        if not isinstance(raw, dict):
-            return None
-        prev_set = raw.get("prev_set")
-        prev = raw.get("prev")
-        applied = raw.get("applied")
-        pending = raw.get("pending")
-        if (
-            not isinstance(prev_set, bool)
-            or not isinstance(prev, str)
-            or not isinstance(applied, str)
-        ):
-            return None
-        return cls(
-            prev_set=prev_set,
-            prev=prev,
-            applied=applied,
-            pending=pending if isinstance(pending, str) else None,
-        )
+    def from_dict(cls, raw: object) -> Self | None:
+        match raw:
+            case {"prev_set": bool(prev_set), "prev": str(prev), "applied": str(applied)}:
+                pending = raw.get("pending")
+                return cls(
+                    prev_set=prev_set,
+                    prev=prev,
+                    applied=applied,
+                    pending=pending if isinstance(pending, str) else None,
+                )
+            case _:
+                return None
 
 
-@dataclass(frozen=True)
+def _is_owned_state_dict(data: object) -> TypeIs[dict[str, object]]:
+    return (
+        isinstance(data, dict)
+        and data.get("managed_by") == STATE_MANAGED_BY
+        and data.get("version") == STATE_VERSION
+    )
+
+
+def _parse_record_map[T](
+    raw_map: object,
+    allowed_keys: Collection[str],
+    parser: Callable[[object], T | None],
+) -> dict[str, T]:
+    if not isinstance(raw_map, dict):
+        return {}
+    out: dict[str, T] = {}
+    for key, entry in raw_map.items():
+        if isinstance(key, str) and key in allowed_keys and (rec := parser(entry)) is not None:
+            out[key] = rec
+    return out
+
+
+@dataclass(frozen=True, slots=True)
 class RecoveryState:
     """Unified persisted rollback state for all managed layers."""
 
@@ -493,63 +513,37 @@ class RecoveryState:
     @staticmethod
     def is_owned_json(raw: str) -> bool:
         try:
-            data = json.loads(raw)
+            return _is_owned_state_dict(json.loads(raw))
         except json.JSONDecodeError:
             return False
-        return (
-            isinstance(data, dict)
-            and data.get("managed_by") == STATE_MANAGED_BY
-            and data.get("version") == STATE_VERSION
-        )
 
     @classmethod
-    def from_json(cls, raw: str, path: Path) -> RecoveryState:
+    def from_json(cls, raw: str, path: Path) -> Self:
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise UnmanagedPathError(f"Invalid or unmanaged state file: {path}") from exc
-        if (
-            not isinstance(data, dict)
-            or data.get("managed_by") != STATE_MANAGED_BY
-            or data.get("version") != STATE_VERSION
-        ):
+        if not _is_owned_state_dict(data):
             raise UnmanagedPathError(f"Unmanaged state file: {path}")
-
-        env_file = EnvFileRecord.from_dict(data.get("env_file"))
-        gsettings: dict[str, GSettingsRecord] = {}
-        raw_gs = data.get("gsettings")
-        if isinstance(raw_gs, dict):
-            for key_id, entry in raw_gs.items():
-                if key_id in GSETTINGS_KEY_IDS:
-                    rec = GSettingsRecord.from_dict(entry)
-                    if rec is not None:
-                        gsettings[key_id] = rec
-
-        systemd: dict[str, SystemdRecord] = {}
-        raw_sd = data.get("systemd")
-        if isinstance(raw_sd, dict):
-            for var, entry in raw_sd.items():
-                if var in PROXY_VARS:
-                    rec_sd = SystemdRecord.from_dict(entry)
-                    if rec_sd is not None:
-                        systemd[var] = rec_sd
 
         return cls(
             active=bool(data.get("active", False)),
-            env_file=env_file,
-            gsettings=gsettings,
-            systemd=systemd,
+            env_file=EnvFileRecord.from_dict(data.get("env_file")),
+            gsettings=_parse_record_map(
+                data.get("gsettings"), GSETTINGS_KEY_IDS, GSettingsRecord.from_dict
+            ),
+            systemd=_parse_record_map(data.get("systemd"), PROXY_VARS, SystemdRecord.from_dict),
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _SystemdPlan:
     baselines: dict[str, tuple[bool, str]]
     pre_records: dict[str, SystemdRecord]
     set_args: tuple[str, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _GSettingsPlan:
     targets: dict[str, str]
     current: dict[str, str]
@@ -563,28 +557,41 @@ class _GSettingsPlan:
 # ---------------------------------------------------------------------------
 
 
-def read_regular_text(path: Path) -> str | None:
-    """Read UTF-8 text from a regular, non-symlink file using O_NOFOLLOW."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+def _open_regular_nofollow(
+    path: Path, flags: int, mode: int = 0o666, *, label: str = "path"
+) -> int:
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags)
-    except FileNotFoundError:
-        return None
+        fd = os.open(path, flags | no_follow, mode)
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.EISDIR):
-            raise UnmanagedPathError(f"Non-regular or symlink path: {path}") from exc
+            raise UnmanagedPathError(f"Non-regular or symlink {label}: {path}") from exc
         raise
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise UnmanagedPathError(f"Non-regular path: {path}")
-        with os.fdopen(fd, "r", encoding="utf-8", errors="strict") as handle:
-            fd = -1
+            raise UnmanagedPathError(f"Non-regular {label}: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_regular_text(path: Path) -> str | None:
+    """Read UTF-8 text from a regular, non-symlink file using O_NOFOLLOW."""
+    try:
+        fd = _open_regular_nofollow(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    handle = None
+    try:
+        handle = os.fdopen(fd, "r", encoding="utf-8", errors="strict")
+        with handle:
             return handle.read()
     except UnicodeDecodeError as exc:
         raise UnmanagedPathError(f"Non-UTF-8 file: {path}") from exc
     finally:
-        if fd != -1:
+        if handle is None:
             os.close(fd)
 
 
@@ -650,6 +657,25 @@ def format_cmd_err(args: list[str], proc: subprocess.CompletedProcess[str]) -> s
     return f"Command '{' '.join(args)}' failed{suffix}"
 
 
+def _run_logged(args: list[str]) -> bool:
+    proc = run_cmd(args)
+    if proc.returncode != 0:
+        log_err(format_cmd_err(args, proc))
+        return False
+    return True
+
+
+def _set_systemd_and_dbus(set_args: Sequence[str]) -> tuple[bool, bool]:
+    """Apply systemd user env vars and sync D-Bus; return (systemd_ok, had_error)."""
+    if not _run_logged(["systemctl", "--user", "set-environment", *set_args]):
+        return False, True
+    if shutil.which("dbus-update-activation-environment") is not None and not _run_logged(
+        ["dbus-update-activation-environment", "--systemd", *set_args]
+    ):
+        return True, True
+    return True, False
+
+
 def has_gsettings() -> bool:
     if shutil.which("gsettings") is None:
         return False
@@ -666,12 +692,7 @@ def gsettings_get(schema: str, key: str) -> str | None:
 
 
 def gsettings_set(schema: str, key: str, value: str) -> bool:
-    args = ["gsettings", "set", schema, key, value]
-    proc = run_cmd(args)
-    if proc.returncode != 0:
-        log_err(format_cmd_err(args, proc))
-        return False
-    return True
+    return _run_logged(["gsettings", "set", schema, key, value])
 
 
 def read_systemd_env() -> dict[str, str] | None:
@@ -749,21 +770,10 @@ class ProxySwitch:
     def _mutation_lock(self) -> Generator[None]:
         assert_not_symlink_or_nonregular(self.paths.lock_file)
         self.paths.lock_file.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        fd = _open_regular_nofollow(
+            self.paths.lock_file, os.O_CREAT | os.O_RDWR, 0o600, label="lock file"
+        )
         try:
-            fd = os.open(self.paths.lock_file, flags, 0o600)
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.EISDIR):
-                raise UnmanagedPathError(
-                    f"Refusing to use non-regular or symlink lock file: {self.paths.lock_file}"
-                ) from exc
-            raise
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                raise UnmanagedPathError(
-                    f"Refusing to use non-regular lock file: {self.paths.lock_file}"
-                )
             fcntl.flock(fd, fcntl.LOCK_EX)
             try:
                 yield
@@ -771,6 +781,14 @@ class ProxySwitch:
                 fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
+
+    def _run_locked(self, fn: Callable[[], int]) -> int:
+        try:
+            with self._mutation_lock():
+                return fn()
+        except OSError as exc:
+            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
+            return 1
 
     # -- Layer planning & application --
 
@@ -835,26 +853,11 @@ class ProxySwitch:
         plan: _SystemdPlan,
         fallback_records: dict[str, SystemdRecord],
     ) -> tuple[dict[str, SystemdRecord], bool]:
-        had_error = False
-        reload_cmd = ["systemctl", "--user", "daemon-reload"]
-        reload_proc = run_cmd(reload_cmd)
-        if reload_proc.returncode != 0:
-            log_err(format_cmd_err(reload_cmd, reload_proc))
-            had_error = True
+        had_error = not _run_logged(["systemctl", "--user", "daemon-reload"])
 
         if plan.set_args:
-            set_cmd = ["systemctl", "--user", "set-environment", *plan.set_args]
-            set_proc = run_cmd(set_cmd)
-            if set_proc.returncode == 0:
-                if shutil.which("dbus-update-activation-environment") is not None:
-                    dbus_cmd = ["dbus-update-activation-environment", "--systemd", *plan.set_args]
-                    dbus_proc = run_cmd(dbus_cmd)
-                    if dbus_proc.returncode != 0:
-                        log_err(format_cmd_err(dbus_cmd, dbus_proc))
-                        had_error = True
-            else:
-                log_err(format_cmd_err(set_cmd, set_proc))
-                had_error = True
+            _, env_err = _set_systemd_and_dbus(plan.set_args)
+            had_error = had_error or env_err
 
         post_live = read_systemd_env()
         if post_live is None:
@@ -900,42 +903,22 @@ class ProxySwitch:
             else:
                 restore_unset_vars.append(var)
 
-        had_error = False
-        reload_cmd = ["systemctl", "--user", "daemon-reload"]
-        reload_proc = run_cmd(reload_cmd)
-        if reload_proc.returncode != 0:
-            log_err(format_cmd_err(reload_cmd, reload_proc))
-            had_error = True
+        had_error = not _run_logged(["systemctl", "--user", "daemon-reload"])
 
         remaining: dict[str, SystemdRecord] = {}
         if restore_set_args:
-            set_cmd = ["systemctl", "--user", "set-environment", *restore_set_args]
-            set_proc = run_cmd(set_cmd)
-            if set_proc.returncode == 0:
-                if shutil.which("dbus-update-activation-environment") is not None:
-                    dbus_cmd = [
-                        "dbus-update-activation-environment",
-                        "--systemd",
-                        *restore_set_args,
-                    ]
-                    dbus_proc = run_cmd(dbus_cmd)
-                    if dbus_proc.returncode != 0:
-                        log_err(format_cmd_err(dbus_cmd, dbus_proc))
-                        had_error = True
-            else:
-                log_err(format_cmd_err(set_cmd, set_proc))
-                had_error = True
+            systemd_ok, env_err = _set_systemd_and_dbus(restore_set_args)
+            had_error = had_error or env_err
+            if not systemd_ok:
                 for var in restore_set_vars:
                     remaining[var] = entries[var]
 
-        if restore_unset_vars:
-            unset_cmd = ["systemctl", "--user", "unset-environment", *restore_unset_vars]
-            unset_proc = run_cmd(unset_cmd)
-            if unset_proc.returncode != 0:
-                log_err(format_cmd_err(unset_cmd, unset_proc))
-                had_error = True
-                for var in restore_unset_vars:
-                    remaining[var] = entries[var]
+        if restore_unset_vars and not _run_logged(
+            ["systemctl", "--user", "unset-environment", *restore_unset_vars]
+        ):
+            had_error = True
+            for var in restore_unset_vars:
+                remaining[var] = entries[var]
 
         return remaining, had_error
 
@@ -1022,14 +1005,9 @@ class ProxySwitch:
 
         mode_rec = entries.get(GSETTINGS_MODE_ID)
         mode_first = mode_rec is not None and mode_rec.prev != "'manual'"
-        order: list[tuple[str, str]] = []
-        if mode_first:
-            order.append(("org.gnome.system.proxy", "mode"))
-        for schema, key in GSETTINGS_KEYS:
-            if (schema, key) != ("org.gnome.system.proxy", "mode"):
-                order.append((schema, key))
-        if not mode_first:
-            order.append(("org.gnome.system.proxy", "mode"))
+        mode_key = ("org.gnome.system.proxy", "mode")
+        non_mode = [pair for pair in GSETTINGS_KEYS if pair != mode_key]
+        order = [mode_key, *non_mode] if mode_first else [*non_mode, mode_key]
 
         had_error = False
         remaining: dict[str, GSettingsRecord] = {}
@@ -1055,12 +1033,7 @@ class ProxySwitch:
     # -- Public state transitions --
 
     def activate(self, endpoint: ProxyEndpoint | None = None) -> int:
-        try:
-            with self._mutation_lock():
-                return self._activate_unlocked(endpoint)
-        except OSError as exc:
-            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
-            return 1
+        return self._run_locked(lambda: self._activate_unlocked(endpoint))
 
     def _activate_unlocked(self, endpoint: ProxyEndpoint | None = None) -> int:
         try:
@@ -1200,12 +1173,7 @@ class ProxySwitch:
         return 0
 
     def deactivate(self) -> int:
-        try:
-            with self._mutation_lock():
-                return self._deactivate_unlocked()
-        except OSError as exc:
-            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
-            return 1
+        return self._run_locked(self._deactivate_unlocked)
 
     def _deactivate_unlocked(self) -> int:
         try:
@@ -1288,26 +1256,15 @@ class ProxySwitch:
         return 0
 
     def toggle(self, endpoint: ProxyEndpoint | None = None) -> int:
-        try:
-            with self._mutation_lock():
-                return (
-                    self._deactivate_unlocked()
-                    if self.is_active()
-                    else self._activate_unlocked(endpoint)
-                )
-        except OSError as exc:
-            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
-            return 1
+        return self._run_locked(
+            lambda: (
+                self._deactivate_unlocked()
+                if self.is_active()
+                else self._activate_unlocked(endpoint)
+            )
+        )
 
-    def set_address(self, endpoint: ProxyEndpoint) -> int:
-        try:
-            with self._mutation_lock():
-                return self._set_address_unlocked(endpoint)
-        except OSError as exc:
-            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
-            return 1
-
-    def _set_address_unlocked(self, endpoint: ProxyEndpoint) -> int:
+    def _update_address_unlocked(self, endpoint: ProxyEndpoint | None) -> int:
         try:
             cfg = self.load_config(strict=True).with_endpoint(endpoint)
             self.save_config(cfg)
@@ -1316,36 +1273,31 @@ class ProxySwitch:
             return 1
         return 0
 
+    def set_address(self, endpoint: ProxyEndpoint) -> int:
+        return self._run_locked(lambda: self._update_address_unlocked(endpoint))
+
     def clear_address(self) -> int:
-        try:
-            with self._mutation_lock():
-                cfg = self.load_config(strict=True).with_endpoint(None)
-                self.save_config(cfg)
-        except OSError as exc:
-            log_err(f"Failed to write config file {self.paths.config_file}: {exc}")
-            return 1
-        return 0
+        return self._run_locked(lambda: self._update_address_unlocked(None))
 
     def edit_config(self, endpoint: ProxyEndpoint | None = None) -> int:
-        try:
-            with self._mutation_lock():
-                try:
-                    assert_not_symlink_or_nonregular(self.paths.config_file)
-                except OSError as exc:
-                    log_err(f"Refusing to open config file {self.paths.config_file}: {exc}")
-                    return 1
+        def _prepare() -> int:
+            try:
+                assert_not_symlink_or_nonregular(self.paths.config_file)
+            except OSError as exc:
+                log_err(f"Refusing to open config file {self.paths.config_file}: {exc}")
+                return 1
 
-                if endpoint is not None:
-                    if self._set_address_unlocked(endpoint) != 0:
-                        return 1
-                elif not self.paths.config_file.exists():
-                    try:
-                        self.save_config(self.load_config())
-                    except OSError as exc:
-                        log_err(f"Failed to write config file {self.paths.config_file}: {exc}")
-                        return 1
-        except OSError as exc:
-            log_err(f"Failed to acquire mutation lock {self.paths.lock_file}: {exc}")
+            if endpoint is not None:
+                return self._update_address_unlocked(endpoint)
+            if not self.paths.config_file.exists():
+                try:
+                    self.save_config(self.load_config())
+                except OSError as exc:
+                    log_err(f"Failed to write config file {self.paths.config_file}: {exc}")
+                    return 1
+            return 0
+
+        if self._run_locked(_prepare) != 0:
             return 1
 
         if shutil.which("omarchy-launch-editor") is not None:
@@ -1454,9 +1406,7 @@ class ProxySwitch:
     def print_status(self) -> int:
         cfg = self.load_config()
         print(
-            f"Configured target: {cfg.endpoint.address}"
-            if cfg.endpoint is not None
-            else "Configured target: (empty)"
+            f"Configured target: {cfg.endpoint.address if cfg.endpoint is not None else '(empty)'}"
         )
         term_proxy = os.environ.get("http_proxy", "")
         print(f"Terminal proxy:    ON ({term_proxy})" if term_proxy else "Terminal proxy:    OFF")
@@ -1502,18 +1452,8 @@ class ProxySwitch:
 # ---------------------------------------------------------------------------
 
 
-def _parse_optional_endpoint(cmd: str, args: list[str]) -> ProxyEndpoint | None:
-    if len(args) == 0:
-        return None
-    if len(args) == 2:
-        return ProxyEndpoint.parse(args[0], args[1])
-    raise ValidationError(f"Usage: {cmd} [host port]")
-
-
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    cmd = args[0] if args else "status"
-    rest = args[1:]
     switch = ProxySwitch(Paths.from_env())
 
     no_arg_cmds: dict[str, Callable[[], int]] = {
@@ -1524,29 +1464,36 @@ def main(argv: list[str] | None = None) -> int:
         "clear-address": switch.clear_address,
         "shell-env": switch.print_shell_env,
     }
-    if cmd in no_arg_cmds:
-        if rest:
-            log_err(f"Unexpected arguments for '{cmd}'.")
-            return 1
-        return no_arg_cmds[cmd]()
+    opt_ep_cmds: dict[str, Callable[[ProxyEndpoint | None], int]] = {
+        "on": switch.activate,
+        "toggle": switch.toggle,
+        "edit-config": switch.edit_config,
+    }
 
     try:
-        if cmd == "ip":
-            if not rest:
+        match args:
+            case []:
+                return switch.print_status()
+            case [cmd] if cmd in no_arg_cmds:
+                return no_arg_cmds[cmd]()
+            case [cmd, *_] if cmd in no_arg_cmds:
+                raise ValidationError(f"Unexpected arguments for '{cmd}'.")
+            case [cmd] if cmd in opt_ep_cmds:
+                return opt_ep_cmds[cmd](None)
+            case [cmd, host, port] if cmd in opt_ep_cmds:
+                return opt_ep_cmds[cmd](ProxyEndpoint.parse(host, port))
+            case [cmd, *_] if cmd in opt_ep_cmds:
+                raise ValidationError(f"Usage: {cmd} [host port]")
+            case ["ip"]:
                 return switch.print_ip()
-            if rest == ["--session"]:
+            case ["ip", "--session"]:
                 return switch.print_ip(use_session_env=True)
-            raise ValidationError("Usage: ip [--session]")
-        if cmd == "on":
-            return switch.activate(_parse_optional_endpoint("on", rest))
-        if cmd == "toggle":
-            return switch.toggle(_parse_optional_endpoint("toggle", rest))
-        if cmd == "edit-config":
-            return switch.edit_config(_parse_optional_endpoint("edit-config", rest))
-        if cmd == "set-address":
-            if len(rest) != 2:
+            case ["ip", *_]:
+                raise ValidationError("Usage: ip [--session]")
+            case ["set-address", host, port]:
+                return switch.set_address(ProxyEndpoint.parse(host, port))
+            case ["set-address", *_]:
                 raise ValidationError("Usage: set-address <host> <port>")
-            return switch.set_address(ProxyEndpoint.parse(rest[0], rest[1]))
     except ValidationError as exc:
         log_err(str(exc))
         return 1
